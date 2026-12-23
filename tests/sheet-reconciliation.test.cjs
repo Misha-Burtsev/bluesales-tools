@@ -108,9 +108,6 @@ test('fixing an exported booking updates B and F in place on the sale date', asy
     histGet: () => clone(history),
     histSave: result => { history = result; },
     saleTotal: x => x.price,
-    bookingTariff: /бронь/i,
-    topUpTariff: /доплата/i,
-    higherMathTariff: /высш/i,
     toSheet: () => true,
     rub: String,
     sheetPost: body => {
@@ -118,7 +115,8 @@ test('fixing an exported booking updates B and F in place on the sale date', asy
       return server.doPost({ postData: { contents: JSON.stringify(body) } });
     }
   });
-  vm.runInContext(section('  const PAYS =', '  const PAY_GR =') +
+  vm.runInContext(section('  const bookingTariff', '  const TAR_KEY') +
+    section('  const PAYS =', '  const PAY_GR =') +
     section('  const saleMops =', '  async function sheetPost(') +
     section('  const shOrder =', '  async function sheetSend(') +
     section('  async function sheetFix(', '  const fixMsg =') +

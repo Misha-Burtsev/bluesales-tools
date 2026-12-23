@@ -11,6 +11,7 @@ function setup() {
     localStorage: { setItem: (k, v) => { data[k] = JSON.parse(v); } },
     histAll: () => [{ d: '01.10.2026', rep: { bought: 150 }, sales: [], mine: true }],
     ymOf: d => +d.slice(6) * 100 + +d.slice(3, 5),
+    r2: x => Math.round(x * 100) / 100, checkCount: sold => sold,
     shiftMine: e => e.mine, payRate: () => ({ sum: 10000, n: 15 }),
     sheetUrl: () => '', sheetTab: null, premOn: () => true,
     premSum: () => ({ v: 10000, miss: 0 }),

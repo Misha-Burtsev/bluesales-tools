@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         BlueSales – помощник
 // @namespace    bluesales-sounds
-// @version      1.63.11
+// @version      1.64.0
 // @description  Звуки, избранные смайлики и поиск по ним, переключатель темы, таймер «клиент ждёт», черновики по чатам, поиск по быстрым фразам, предпросмотр чата без прочтения в мессенджере BlueSales.
 // @match        https://bluesales.ru/*
 // @run-at       document-start
@@ -1283,14 +1283,20 @@
     document.head.appendChild(st);
   }
   document.addEventListener('DOMContentLoaded', reportInit);
-  // ---------- Кнопка «Тарифы и фразы» в нижней панели ----------
+  // ---------- Тарифы и свои фразы в нижней панели ----------
   function tarBtnInit() {
     const dock = document.getElementById('bsDock'), before = document.getElementById('bsThemeBtn');
     if (!dock || document.getElementById('bsTarBtn')) return;
-    const b = btn('bsTarBtn', 'Тарифы и свои фразы {…}');
-    b.innerHTML = svg('<path d="M8 4H7a2 2 0 0 0-2 2v4a2 2 0 0 1-2 2 2 2 0 0 1 2 2v4a2 2 0 0 0 2 2h1M16 4h1a2 2 0 0 1 2 2v4a2 2 0 0 0 2 2 2 2 0 0 0-2 2v4a2 2 0 0 1-2 2h-1"/>');
-    b.addEventListener('click', openTariffs);
-    dock.insertBefore(b, before);
+    [
+      ['bsTarBtn', 'Тарифы', 'tar', '<path d="M3 3h7l10 10a2 2 0 0 1 0 3l-4 4a2 2 0 0 1-3 0L3 10z"/><path d="M7.5 7.5h.01"/>'],
+      ['bsSnipBtn', 'Свои фразы {…}', 'snip', '<path d="M8 4H7a2 2 0 0 0-2 2v4a2 2 0 0 1-2 2 2 2 0 0 1 2 2v4a2 2 0 0 0 2 2h1M16 4h1a2 2 0 0 1 2 2v4a2 2 0 0 0 2 2 2 2 0 0 0-2 2v4a2 2 0 0 1-2 2h-1"/>'],
+    ].forEach(([id, title, kind, icon]) => {
+      const b = btn(id, title);
+      b.innerHTML = svg(icon);
+      b.setAttribute('aria-label', title);
+      b.addEventListener('click', () => openCatalog(kind));
+      dock.insertBefore(b, before);
+    });
   }
   document.addEventListener('DOMContentLoaded', tarBtnInit);
 
@@ -1440,8 +1446,18 @@
   const higherMathTariff = /(?:^|[^а-яё])(?:высш[а-яё]*|вышмат[а-яё]*|мат(?:ематический)?[ .-]*анализ[а-яё]*)(?=$|[^а-яё])/i;
   const topUpTariff = /доплат/i;
   const isSpecialTariff = name => bookingTariff.test(name) || higherMathTariff.test(name) || topUpTariff.test(name);
-  const countsByName = name => topUpTariff.test(name) || !(bookingTariff.test(name) || higherMathTariff.test(name));
-  const tariffCounts = t => t.countSale ?? countsByName([t.k, t.n].join(' '));
+  const comboTariff = /комбо|комб(?:$|[^а-яё])|\bcomb(?:o)?\b|мат\S*\s*\+\s*рус|рус\S*(?:\s+язык\S*)?\s*\+\s*мат/i;
+  const PRODUCT_KINDS = ['1 предмет', 'Комбо', 'Бронь', 'Высшая'];
+  const productOptions = '<option value="">Автоматически</option>' + PRODUCT_KINDS.map(k => '<option>' + k + '</option>').join('');
+  function kindByName(name) {
+    if (bookingTariff.test(name) && !topUpTariff.test(name)) return 'Бронь';
+    if (higherMathTariff.test(name)) return 'Высшая';
+    return comboTariff.test(name) ? 'Комбо' : '1 предмет';
+  }
+  const defaultCount = kind => kind !== 'Бронь' && kind !== 'Высшая';
+  const tariffKind = t => PRODUCT_KINDS.includes(t.productKind) ? t.productKind : kindByName([t.k, t.n].join(' '));
+  const tariffCounts = t => t.countSale ?? defaultCount(tariffKind(t));
+  const tariffUnits = t => tariffCounts(t) ? tariffKind(t) === 'Комбо' ? 2 : 1 : 0;
   const TAR_KEY = 'bsTariffs';
   const TAR_WORDS = [['мат', ['мат', 'проф']], ['баз', ['баз']], ['рус', ['рус']], ['комбо', ['комб']],
     ['бронь', ['брон', 'мес', 'сен']], ['год', ['год']], ['кур', ['кур']], ['сам', ['сам', 'бк']]];
@@ -1462,12 +1478,14 @@
     return { tags, unknown };
   }
   function tarFind(query) {
+    const list = jget(TAR_KEY, []);
+    const exact = list.find(t => snipKey(t.k) === snipKey(query));
+    if (exact) return exact.u ? { t: exact } : { err: 'У тарифа нет ссылки на оплату' };
     const { tags, unknown } = tarTags(query);
     if (unknown.length) return { err: 'Не понял: ' + unknown.join(', ') };
     if (!tags.size) return { err: 'Пустое сокращение' };
-    const list = jget(TAR_KEY, []);
-    if (!list.length) return { err: 'Тарифов нет – добавь их через кнопку { } в нижней панели' };
-    const found = list.filter(t => { const own = tarTags(t.k).tags; return [...tags].every(x => own.has(x)); });
+    if (!list.length) return { err: 'Тарифов нет – добавь их через «Тарифы» в нижней панели' };
+    const found = list.filter(t => { const own = tarTags(t.k).tags; return t.u && [...tags].every(x => own.has(x)); });
     if (found.length === 1) return { t: found[0] };
     if (!found.length) return { err: 'Нет такого тарифа: ' + [...tags].join(' ') };
     return { err: 'Подходит несколько: ' + found.map(t => t.k).join(' · ') + ' – уточни' };
@@ -1508,201 +1526,204 @@
     try { t += ' ' + decodeURIComponent(raw.replace(/\+/g, ' ')); } catch (e) {}
     // плюс ссылки на заказ (…/sales/shop/deal?id=…) – каждый заказ один раз
     const deals = new Set([...t.matchAll(/\/sales\/shop\/deal\?id=(\d+)/g)].map(m => m[1]));
-    const n = jget(TAR_KEY, []).filter(x => t.includes(x.u)).length + deals.size;
+    const n = jget(TAR_KEY, []).filter(x => x.u && t.includes(x.u)).length + deals.size;
     if (n) linksSet(linksGet() + n);
   }
-  // обмен тарифами и фразами: файл только с ними (без продаж, отчёта и прочего)
-  function tarExport() {
-    const a = document.createElement('a');
-    a.href = URL.createObjectURL(new Blob([JSON.stringify({ app: 'bluesales-tariffs', t: Date.now(), tar: jget(TAR_KEY, []), snip: jget(SNIP_KEY, []) }, null, 1)], { type: 'application/json' }));
-    a.download = 'тарифы-' + ddmm(new Date()) + '.json';
+  const CATALOGS = {
+    tar: { key: TAR_KEY, app: 'bluesales-tariffs', title: 'Тарифы', item: 'тариф', file: 'тарифы' },
+    snip: { key: SNIP_KEY, app: 'bluesales-snippets', title: 'Свои фразы', item: 'фразу', file: 'фразы' },
+  };
+  function catalogExport(kind, items) {
+    const { app, file } = CATALOGS[kind], a = document.createElement('a');
+    const url = URL.createObjectURL(new Blob([JSON.stringify({ app, t: Date.now(), [kind]: items }, null, 1)], { type: 'application/json' }));
+    a.href = url;
+    a.download = file + '-' + ddmm(new Date()) + '.json';
     a.click();
-    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
   }
-  // слияние: совпало сокращение/ключ – берём из файла, остальное своё не трогаем
-  function tarImport(text) {
-    let j; try { j = JSON.parse(text); } catch (e) {}
-    // подходит и файл тарифов, и полная резервная копия помощника
-    if (j && j.app === 'bluesales-helper' && j.data) { const g = k => { try { return JSON.parse(j.data[k] || '[]'); } catch (e) { return []; } }; j = { app: 'bluesales-tariffs', tar: g(TAR_KEY), snip: g(SNIP_KEY) }; }
-    if (!j || j.app !== 'bluesales-tariffs') { alert('Это не файл тарифов помощника.'); return false; }
-    const str = v => typeof v === 'string' ? v.trim() : v == null ? '' : String(v).trim();
-    const inTar = (Array.isArray(j.tar) ? j.tar : []).map(x => ({ k: str(x && x.k), u: str(x && x.u), p: str(x && x.p).replace(/\s/g, ''), n: str(x && x.n), countSale: typeof x?.countSale === 'boolean' ? x.countSale : undefined })).filter(x => x.k && /^https?:\/\/\S+$/.test(x.u));
-    const inSnip = (Array.isArray(j.snip) ? j.snip : []).map(x => ({ k: str(x && x.k), v: str(x && x.v) })).filter(x => x.k && x.v);
-    if (!inTar.length && !inSnip.length) { alert('В файле нет ни одного тарифа или фразы.'); return false; }
+  const catalogString = v => v == null ? '' : String(v).trim();
+  const tariffValid = x => !!x.k && (!x.u || /^https?:\/\/\S+$/i.test(x.u)) && (!x.p || /^\d+(?:\.\d{1,2})?$/.test(x.p));
+  function catalogItem(kind, x) {
+    const k = catalogString(x?.k);
+    if (kind === 'snip') return { k, v: catalogString(x?.v) };
+    return { k, u: catalogString(x?.u), p: catalogString(x?.p).replace(/\s/g, '').replace(',', '.'), n: catalogString(x?.n),
+      productKind: PRODUCT_KINDS.includes(x?.productKind) ? x.productKind : null,
+      countSale: typeof x?.countSale === 'boolean' ? x.countSale : null };
+  }
+  function catalogImport(kind, text, list) {
+    const j = JSON.parse(text);
+    const config = CATALOGS[kind];
+    const raw = j?.app === 'bluesales-helper' ? JSON.parse(j.data?.[config.key] ?? 'null') :
+      j?.app === config.app || j?.app === 'bluesales-tariffs' ? j[kind] : null;
+    if (!Array.isArray(raw)) throw new Error('В файле нет данных для этого раздела.');
+    const items = raw.map(source => ({ source, item: catalogItem(kind, source) })).filter(({ item: x }) => kind === 'tar' ? tariffValid(x) : x.k && x.v);
+    if (!items.length) throw new Error('В файле нет заполненных строк для этого раздела.');
+    const result = list.slice();
     let added = 0, changed = 0;
-    const merge = (key, items, same) => {
-      const list = jget(key, []);
-      items.forEach(x => {
-        const i = list.findIndex(y => same(y.k) === same(x.k));
-        if (key === TAR_KEY && x.countSale === undefined && typeof list[i]?.countSale === 'boolean') x.countSale = list[i].countSale;
-        if (i < 0) { list.push(x); added++; } else if (JSON.stringify(list[i]) !== JSON.stringify(x)) { list[i] = x; changed++; }
-      });
-      return list;
-    };
-    const tar = merge(TAR_KEY, inTar, k => snipKey(k)), snip = merge(SNIP_KEY, inSnip, snipKey);
-    if (!added && !changed) { tarHint('✓ Всё из файла уже есть', true); return false; }
-    if (!confirm('Из файла: тарифов ' + inTar.length + ', фраз ' + inSnip.length + '.\nДобавится новых: ' + added + ', заменится с тем же сокращением: ' + changed + '.\nОстальные твои тарифы и фразы останутся. Загрузить?')) return false;
-    jset(TAR_KEY, tar); jset(SNIP_KEY, snip);
-    tarHint('✓ Загружено: новых ' + added + ', заменено ' + changed, true);
-    return true;
+    items.forEach(({ source, item: x }) => {
+      const i = result.findIndex(y => snipKey(y.k) === snipKey(x.k));
+      if (i < 0) { result.push(x); added++; return; }
+      if (kind === 'tar') {
+        if (!Object.hasOwn(source, 'productKind')) x.productKind = result[i].productKind ?? null;
+        if (!Object.hasOwn(source, 'countSale')) x.countSale = result[i].countSale ?? null;
+      }
+      if (JSON.stringify(catalogItem(kind, result[i])) !== JSON.stringify(x)) { result[i] = x; changed++; }
+    });
+    return { result, added, changed };
   }
-  function closeTariffs() { const o = document.getElementById('bsTarWrap'); if (o) { o.flush(); o.remove(); } }
-  // редактор – табличка; сохраняется сам при каждом изменении
-  function openTariffs() {
-    if (document.getElementById('bsTarWrap')) return closeTariffs();
+  function closeTariffs() { document.getElementById('bsTarWrap')?.remove(); }
+  function openCatalog(kind) {
+    closeTariffs();
+    const config = CATALOGS[kind], isTariff = kind === 'tar';
+    let list = jget(config.key, []), editing = null, dragged = null, dropTarget = null;
     const wrap = document.createElement('div');
     wrap.id = 'bsTarWrap';
-    wrap.innerHTML =
-      '<div id="bsTar"><div class="bs-rep-head"><b>Тарифы и фразы</b><i title="Закрыть">×</i></div>' +
-      '<div class="bs-rep-range bs-tar-tabs"><span data-tab="tar" class="bs-on">Тарифы</span><span data-tab="snip">Свои фразы</span></div>' +
-      '<div class="bs-tar-pane" data-pane="tar"><div class="bs-tar-help">В сообщении пиши <code>{мат мес сам}</code> – подставится ссылка. ' +
-      'Слова: мат / баз / рус / комбо · мес / год · кур / сам, порядок любой.</div>' +
-      '<div class="bs-tr bs-th"><span></span><span>Сокращение</span><span>Ссылка</span><span>Цена, ₽</span><span>Название в отчёте</span><span title="Учитывать в количестве продаж">В счётчик</span><span></span></div>' +
-      '<div class="bs-tbody" data-list="tar"></div><button class="bs-tar-add" data-add="tar">+ Добавить тариф</button></div>' +
-      '<div class="bs-tar-pane" data-pane="snip" hidden><div class="bs-tar-help">В сообщении пиши <code>{мат отзывы}</code> – подставится текст. Слова ключа – в любом порядке.</div>' +
-      '<div class="bs-tr bs-sr bs-th"><span>Ключ</span><span>Текст или ссылка</span><span></span></div>' +
-      '<div class="bs-tbody" data-list="snip"></div><button class="bs-tar-add" data-add="snip">+ Добавить фразу</button></div>' +
-      '<div class="bs-tar-foot"><span class="bs-tar-note">Сохраняется само · хранится только в этом браузере</span><span class="bs-tar-st"></span>' +
-      '<button data-x="out" title="Скачать тарифы и фразы файлом – например, чтобы отдать коллеге">Выгрузить</button>' +
-      '<button data-x="in" title="Добавить тарифы и фразы из файла: с тем же сокращением – заменятся, остальные твои останутся">Загрузить</button>' +
+    wrap.innerHTML = '<div id="bsTar" role="dialog" aria-modal="true" aria-labelledby="bsCatalogTitle">' +
+      '<div class="bs-rep-head"><b id="bsCatalogTitle">' + config.title + '</b><button type="button" data-a="close" aria-label="Закрыть">×</button></div>' +
+      '<div class="bs-catalog-body"></div><div class="bs-tar-foot"><span class="bs-tar-st" role="status"></span>' +
+      '<button type="button" data-a="export">Выгрузить</button><button type="button" data-a="import">Загрузить</button>' +
       '<input type="file" accept=".json,application/json" hidden></div></div>';
     document.body.appendChild(wrap);
-    const lists = { tar: wrap.querySelector('[data-list="tar"]'), snip: wrap.querySelector('[data-list="snip"]') };
-    const st = wrap.querySelector('.bs-tar-st');
-    const grow = ta => { ta.style.height = 'auto'; ta.style.height = Math.min(ta.scrollHeight + 2, 200) + 'px'; };
-    const row = (kind, x) => {
-      const r = document.createElement('div');
-      r.className = kind === 'tar' ? 'bs-tr' : 'bs-tr bs-sr';
-      r.innerHTML = kind === 'tar'
-        ? '<button type="button" class="bs-tar-grip" draggable="true" aria-label="Переместить тариф. Перетащи или нажми стрелку вверх или вниз" title="Перетащи, чтобы поменять порядок"><svg viewBox="0 0 12 16" width="12" height="16" aria-hidden="true"><path d="M4 3h.01M8 3h.01M4 8h.01M8 8h.01M4 13h.01M8 13h.01" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/></svg></button>' +
-          '<input data-f="k" placeholder="мат мес сам"><input data-f="u" placeholder="https://…"><input data-f="p" placeholder="0" inputmode="numeric"><input data-f="n" placeholder="соберётся само"><input class="bs-tar-count" type="checkbox" aria-label="Учитывать тариф в счётчике продаж" title="Учитывать в счётчике продаж"><i title="Удалить">×</i>'
-        : '<input data-f="k" placeholder="мат отзывы"><textarea data-f="v" rows="1" placeholder="Текст, можно в несколько строк"></textarea><i title="Удалить">×</i>';
-      r.querySelectorAll('[data-f]').forEach(e => { e.value = (x && x[e.dataset.f]) || ''; e.spellcheck = false; });
-      if (kind === 'tar') {
-        const count = r.querySelector('.bs-tar-count');
-        count.checked = tariffCounts(x || {});
-        if (typeof x?.countSale === 'boolean') count.dataset.manual = '1';
+    const body = wrap.querySelector('.bs-catalog-body'), file = wrap.querySelector('input[type=file]');
+    const status = (text, err) => { const s = wrap.querySelector('.bs-tar-st'); s.textContent = text; s.classList.toggle('bs-warn', !!err); };
+    const store = next => {
+      try { localStorage.setItem(config.key, JSON.stringify(next)); }
+      catch (e) { status('Не удалось сохранить. Освободи место в браузере.', true); return false; }
+      list = next;
+      return true;
+    };
+    const grip = '<button type="button" class="bs-tar-grip" draggable="true" aria-label="Переместить тариф" title="Перетащи или нажми ↑ / ↓">' +
+      '<svg viewBox="0 0 12 16" width="12" height="16" aria-hidden="true"><path d="M4 3h.01M8 3h.01M4 8h.01M8 8h.01M4 13h.01M8 13h.01" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/></svg></button>';
+    const showList = () => {
+      editing = null;
+      wrap.querySelectorAll('.bs-tar-foot button').forEach(b => { b.hidden = false; });
+      body.innerHTML = '<div class="bs-catalog-tools"><p class="bs-tar-help">' +
+        (isTariff ? 'Вставь <code>{мат мес сам}</code> в чат, чтобы подставить ссылку на оплату.' : 'Вставь <code>{ключ фразы}</code> в чат, чтобы подставить её текст.') +
+        '</p><button class="bs-catalog-main" type="button" data-a="add">+ Добавить ' + config.item + '</button></div>' +
+        '<div class="bs-tbody">' + (list.length ? list.map((x, i) =>
+          '<div class="bs-catalog-row' + (isTariff ? ' bs-catalog-tariff' : '') + '" data-i="' + i + '">' + (isTariff ? grip : '') +
+          '<button class="bs-catalog-name" type="button" data-a="edit"><b>' + esc(x.k) + '</b><span>' + esc(isTariff ? tarName(x) : x.v) + '</span></button>' +
+          (isTariff ? '<div class="bs-catalog-meta"><b>' + (x.p ? rub(x.p) + ' ₽' : '—') + '</b><small>' + tariffUnits(x) + ' в счётчик</small></div>' : '') +
+          '<button type="button" data-a="edit" aria-label="Редактировать ' + esc(x.k) + '" title="Редактировать">✎</button>' +
+          '<button type="button" data-a="delete" aria-label="Удалить ' + esc(x.k) + '" title="Удалить">×</button></div>').join('') :
+          '<p class="bs-catalog-empty">' + (isTariff ? 'Тарифов пока нет.' : 'Своих фраз пока нет.') + '</p>') + '</div>';
+    };
+    const showEditor = index => {
+      editing = index;
+      const x = list[index] || {};
+      wrap.querySelectorAll('.bs-tar-foot button').forEach(b => { b.hidden = true; });
+      body.innerHTML = '<form class="bs-catalog-form"><b>' + (index < 0 ? (isTariff ? 'Новый тариф' : 'Новая фраза') : 'Редактирование') + '</b>' +
+        '<label>' + (isTariff ? 'Сокращение' : 'Ключ фразы') + '<input name="k" required placeholder="' + (isTariff ? 'мат мес сам' : 'мат отзывы') + '"></label>' +
+        (isTariff ? '<label>Название в отчёте<input name="n" placeholder="Соберётся по сокращению"></label>' +
+          '<label>Ссылка на оплату<input name="u" type="url" placeholder="https://…"></label>' +
+          '<div class="bs-catalog-fields"><label>Цена, ₽<input name="p" inputmode="decimal"></label>' +
+          '<label>Тип продукта<select name="productKind">' + productOptions + '</select></label>' +
+          '<label>Учёт в счётчике<select name="countSale"><option value="">Автоматически</option><option value="true">Учитывать</option><option value="false">Пропускать</option></select></label></div>' +
+          '<small class="bs-catalog-preview" aria-live="polite"></small>' :
+          '<label>Текст фразы<textarea name="v" required rows="6"></textarea></label>') +
+        '<div class="bs-catalog-actions"><button type="button" data-a="cancel">Отмена</button><button type="submit" class="bs-catalog-main">Сохранить</button></div></form>';
+      const form = body.querySelector('form');
+      [...form.elements].filter(e => e.name).forEach(e => {
+        e.value = e.name === 'countSale' && x.countSale != null ? String(x.countSale) : x[e.name] ?? '';
+      });
+      const draft = () => {
+        const data = Object.fromEntries(new FormData(form));
+        data.countSale = data.countSale === '' ? undefined : data.countSale === 'true';
+        return catalogItem(kind, data);
+      };
+      if (isTariff) {
+        const preview = () => {
+          const t = draft();
+          form.querySelector('.bs-catalog-preview').textContent = tariffKind(t) + ' · в счётчик за одного менеджера: ' + tariffUnits(t);
+        };
+        form.addEventListener('input', preview);
+        preview();
       }
-      lists[kind].appendChild(r);
-      return r;
+      form.addEventListener('submit', ev => {
+        ev.preventDefault();
+        const item = draft();
+        if (!(isTariff ? tariffValid(item) : item.k && item.v)) return status(isTariff ? 'Проверь сокращение, цену и ссылку.' : 'Заполни ключ и текст фразы.', true);
+        if (list.some((other, i) => i !== index && snipKey(other.k) === snipKey(item.k))) return status('Такое сокращение уже есть.', true);
+        const next = list.slice();
+        if (index < 0) next.push(item); else next[index] = item;
+        if (store(next)) { showList(); status('Сохранено'); }
+      });
+      form.elements.k.focus();
     };
-    const val = (r, f) => r.querySelector('[data-f="' + f + '"]').value.trim();
-    const check = r => {
-      const kind = r.classList.contains('bs-sr') ? 'snip' : 'tar';
-      const any = [...r.querySelectorAll('[data-f]')].some(e => e.value.trim());
-      const ok = kind === 'tar' ? val(r, 'k') && /^https?:\/\/\S+$/.test(val(r, 'u')) : val(r, 'k') && val(r, 'v');
-      r.classList.toggle('bs-bad', !!any && !ok);
-      return ok;
-    };
-    let tm;
-    const save = () => {
-      clearTimeout(tm);
-      tm = null;
-      if (!wrap.isConnected) return;
-      const tar = [...lists.tar.children].filter(check).map(r => ({ k: val(r, 'k'), u: val(r, 'u'), p: val(r, 'p').replace(/\s/g, ''), n: val(r, 'n'), countSale: r.querySelector('.bs-tar-count[data-manual]')?.checked }));
-      const sn = [...lists.snip.children].filter(check).map(r => ({ k: val(r, 'k'), v: val(r, 'v') }));
-      jset(TAR_KEY, tar); jset(SNIP_KEY, sn);
-      const bad = wrap.querySelectorAll('.bs-bad').length;
-      st.className = 'bs-tar-st' + (bad ? ' bs-warn' : '');
-      st.textContent = bad ? 'Не сохранено строк: ' + bad + ' – заполни сокращение и ссылку' : '✓ Сохранено';
-    };
-    const moveTariff = (r, target, before) => {
-      if (!target || r === target) return;
-      if (before) target.before(r); else target.after(r);
-      save();
-    };
-    const tariffList = lists.tar;
-    let dragged, dropTarget;
-    const clearDrop = () => {
-      dropTarget?.classList.remove('bs-drop-before', 'bs-drop-after');
-      dropTarget = null;
-    };
-    const dropPosition = ev => {
-      const target = ev.target.closest('.bs-tr') || tariffList.lastElementChild;
-      if (!target || target === dragged) return null;
-      const bounds = target.getBoundingClientRect();
-      return { target, before: ev.clientY < bounds.top + bounds.height / 2 };
-    };
-    tariffList.addEventListener('dragstart', ev => {
-      const grip = ev.target.closest('.bs-tar-grip');
-      if (!grip) return;
-      dragged = grip.closest('.bs-tr');
-      ev.dataTransfer.effectAllowed = 'move';
-      ev.dataTransfer.setData('text/plain', val(dragged, 'k'));
-      ev.dataTransfer.setDragImage(dragged, 12, 15);
-      dragged.classList.add('bs-dragging');
-    });
-    tariffList.addEventListener('dragover', ev => {
-      if (!dragged) return;
-      ev.preventDefault();
-      ev.dataTransfer.dropEffect = 'move';
-      clearDrop();
-      const position = dropPosition(ev);
-      if (!position) return;
-      dropTarget = position.target;
-      dropTarget.classList.add(position.before ? 'bs-drop-before' : 'bs-drop-after');
-    });
-    tariffList.addEventListener('dragleave', ev => {
-      if (!tariffList.contains(ev.relatedTarget)) clearDrop();
-    });
-    const finishDrag = () => {
-      clearDrop();
-      dragged?.classList.remove('bs-dragging');
-      dragged = null;
-    };
-    tariffList.addEventListener('drop', ev => {
-      if (!dragged) return;
-      ev.preventDefault();
-      const r = dragged, position = dropPosition(ev);
-      finishDrag();
-      if (position) moveTariff(r, position.target, position.before);
-    });
-    tariffList.addEventListener('dragend', finishDrag);
-    tariffList.addEventListener('keydown', ev => {
-      const grip = ev.target.closest('.bs-tar-grip');
-      if (!grip || (ev.key !== 'ArrowUp' && ev.key !== 'ArrowDown')) return;
-      ev.preventDefault();
-      const r = grip.closest('.bs-tr'), up = ev.key === 'ArrowUp';
-      moveTariff(r, up ? r.previousElementSibling : r.nextElementSibling, up);
-      grip.focus();
-    });
-    wrap.flush = () => { if (tm) save(); };
-    jget(TAR_KEY, []).forEach(t => row('tar', t));
-    jget(SNIP_KEY, []).forEach(t => row('snip', t));
-    const file = wrap.querySelector('input[type=file]');
-    file.addEventListener('change', () => { clearTimeout(tm); const f = file.files[0]; file.value = ''; if (f) f.text().then(t => { if (tarImport(t)) { closeTariffs(); openTariffs(); } }); });
-    if (!lists.tar.children.length) row('tar');
-    if (!lists.snip.children.length) row('snip');
-    requestAnimationFrame(() => wrap.querySelectorAll('textarea').forEach(grow));
-    wrap.addEventListener('input', ev => {
-      if (ev.target === file) return;
-      if (ev.target.matches('textarea')) grow(ev.target);
-      const r = ev.target.closest('.bs-tr');
-      if (ev.target.matches('.bs-tar-count')) ev.target.dataset.manual = '1';
-      const auto = r?.querySelector('.bs-tar-count:not([data-manual])');
-      if (auto) auto.checked = tariffCounts({ k: val(r, 'k'), n: val(r, 'n') });
-      if (r && r.classList.contains('bs-bad')) check(r);
-      clearTimeout(tm); tm = setTimeout(save, 400);
+    file.addEventListener('change', async () => {
+      const selected = file.files[0];
+      file.value = '';
+      if (!selected) return;
+      try {
+        const text = await selected.text();
+        if (!wrap.isConnected || editing !== null) return;
+        const { result, added, changed } = catalogImport(kind, text, list);
+        if (!added && !changed) return status('Всё из файла уже есть');
+        if (confirm('Добавится: ' + added + '. Заменится с тем же ключом: ' + changed + '. Загрузить?') && store(result)) {
+          showList(); status('Загружено');
+        }
+      } catch (e) { status(e instanceof SyntaxError ? 'Не удалось прочитать JSON.' : e.message, true); }
     });
     wrap.addEventListener('click', ev => {
-      const t = ev.target, tab = t.dataset.tab, add = t.dataset.add;
-      if (t.dataset.x) { clearTimeout(tm); save(); return t.dataset.x === 'out' ? tarExport() : file.click(); }
-      if (t.matches('.bs-rep-head i')) closeTariffs();
-      else if (tab) {
-        wrap.querySelectorAll('[data-tab]').forEach(e => e.classList.toggle('bs-on', e === t));
-        wrap.querySelectorAll('[data-pane]').forEach(e => { e.hidden = e.dataset.pane !== tab; });
-        wrap.querySelectorAll('textarea').forEach(grow);
-      } else if (add) {
-        const r = row(add);
-        r.querySelector('[data-f]').focus();
-        lists[add].scrollTop = lists[add].scrollHeight;
-      } else if (t.matches('.bs-tr:not(.bs-th) > i')) {
-        const r = t.closest('.bs-tr');
-        if ([...r.querySelectorAll('[data-f]')].some(e => e.value.trim()) && !confirm('Удалить «' + (val(r, 'k') || 'строку') + '»?')) return;
-        r.remove(); save();
-      }
+      if (ev.target === wrap) return closeTariffs();
+      const a = ev.target.closest('[data-a]')?.dataset.a;
+      const i = Number(ev.target.closest('[data-i]')?.dataset.i);
+      if (a === 'close') closeTariffs();
+      else if (a === 'export') catalogExport(kind, list);
+      else if (a === 'import') file.click();
+      else if (a === 'add' || a === 'edit') { status(''); showEditor(a === 'add' ? -1 : i); }
+      else if (a === 'cancel') { showList(); status(''); }
+      else if (a === 'delete' && confirm('Удалить «' + list[i].k + '»?') && store(list.filter((_, n) => n !== i))) { showList(); status('Удалено'); }
     });
-    wrap.addEventListener('mousedown', ev => { if (ev.target === wrap) closeTariffs(); });
+    const move = (from, to) => {
+      if (from === to || to < 0 || to >= list.length) return;
+      const next = list.slice();
+      next.splice(to, 0, next.splice(from, 1)[0]);
+      if (store(next)) {
+        const scroll = body.querySelector('.bs-tbody').scrollTop;
+        showList();
+        body.querySelector('.bs-tbody').scrollTop = scroll;
+        body.querySelector('[data-i="' + to + '"] .bs-tar-grip')?.focus({ preventScroll: true });
+      }
+    };
+    const clearDrop = () => { dropTarget?.classList.remove('bs-drop-before', 'bs-drop-after'); dropTarget = null; };
+    const finishDrag = () => { dragged?.classList.remove('bs-dragging'); dragged = null; clearDrop(); };
+    body.addEventListener('dragstart', ev => {
+      const handle = ev.target.closest('.bs-tar-grip');
+      if (!handle) return;
+      dragged = handle.closest('[data-i]');
+      ev.dataTransfer.effectAllowed = 'move';
+      ev.dataTransfer.setData('text/plain', list[dragged.dataset.i].k);
+      ev.dataTransfer.setDragImage(dragged, 10, 16);
+      dragged.classList.add('bs-dragging');
+    });
+    body.addEventListener('dragover', ev => {
+      if (!dragged) return;
+      ev.preventDefault();
+      const target = ev.target.closest('[data-i]');
+      clearDrop();
+      if (!target || target === dragged) return;
+      const r = target.getBoundingClientRect();
+      dropTarget = target;
+      target.classList.add(ev.clientY < r.top + r.height / 2 ? 'bs-drop-before' : 'bs-drop-after');
+    });
+    body.addEventListener('drop', ev => {
+      if (!dragged) return;
+      ev.preventDefault();
+      const from = +dragged.dataset.i, to = dropTarget ? +dropTarget.dataset.i + Number(dropTarget.classList.contains('bs-drop-after')) : from;
+      finishDrag();
+      move(from, to > from ? to - 1 : to);
+    });
+    body.addEventListener('dragleave', ev => { if (!body.contains(ev.relatedTarget)) clearDrop(); });
+    body.addEventListener('dragend', finishDrag);
+    body.addEventListener('keydown', ev => {
+      if (!ev.target.matches('.bs-tar-grip') || !['ArrowUp', 'ArrowDown'].includes(ev.key)) return;
+      ev.preventDefault();
+      const from = +ev.target.closest('[data-i]').dataset.i;
+      move(from, from + (ev.key === 'ArrowUp' ? -1 : 1));
+    });
+    showList();
+    wrap.querySelector('[data-a="close"]').focus();
   }
 
   function tariffsInit() {
@@ -1715,29 +1736,31 @@
       'background:var(--bs-panel,#fff);color:var(--bs-text,#222);border:1px solid var(--bs-border,#D9E0E7);box-shadow:0 12px 40px rgba(0,0,0,.25)}' +
       '.bs-tar-help{font-size:12px;line-height:1.5;color:var(--bs-muted,#888);margin-bottom:8px}' +
       '.bs-tar-help code{padding:0 4px;border-radius:4px;background:var(--bs-hover,#f3f5f8);color:var(--bs-text,#222)}' +
-      '.bs-tr{display:grid;grid-template-columns:20px minmax(80px,110px) minmax(100px,1fr) 65px minmax(110px,170px) 55px 24px;gap:6px;align-items:start;margin-bottom:6px}' +
-      '[data-pane="tar"] .bs-tr{min-width:520px}[data-pane="tar"]{overflow-x:auto}.bs-th{padding-right:2px}' +
-      '#bsTar .bs-tar-count{width:16px;height:16px;margin:auto;accent-color:var(--bs-accent,#3b82f6);cursor:pointer}' +
-      '.bs-tar-grip{display:grid;place-items:center;width:20px;height:30px;padding:0;border:0;border-radius:5px;background:none;color:var(--bs-muted,#888);cursor:grab}' +
-      '.bs-tar-grip:hover,.bs-tar-grip:focus-visible{background:var(--bs-hover,#f5f7fa);color:var(--bs-text,#222)}.bs-tar-grip:active{cursor:grabbing}.bs-tar-grip svg{pointer-events:none}' +
+      '#bsTar [hidden]{display:none!important}#bsTar button{cursor:pointer;font:inherit}' +
+      '#bsTar .bs-rep-head button{border:0;background:none;color:var(--bs-muted,#888);font-size:22px;border-radius:6px;padding:0 6px}' +
+      '.bs-catalog-tools,.bs-catalog-actions{display:flex;gap:12px;align-items:center;justify-content:space-between;margin:10px 0}' +
+      '.bs-catalog-tools p{margin:0}.bs-catalog-tools button{white-space:nowrap}' +
+      '#bsTar .bs-catalog-main{color:#fff;background:var(--bs-accent,#3b82f6);border:1px solid transparent;border-radius:7px;padding:7px 11px}' +
+      '.bs-catalog-row{display:grid;grid-template-columns:minmax(0,1fr) 28px 28px;align-items:center;gap:6px;padding:6px 2px;border-bottom:1px solid var(--bs-border,#D9E0E7)}' +
+      '.bs-catalog-row.bs-catalog-tariff{grid-template-columns:24px minmax(0,1fr) 85px 28px 28px}' +
+      '.bs-catalog-row button{border:0;background:none;color:var(--bs-muted,#888);border-radius:6px;min-height:28px;padding:0}' +
+      '.bs-catalog-row button:hover,.bs-catalog-row button:focus-visible{background:var(--bs-hover,#f5f7fa);color:var(--bs-text,#222)}' +
+      '.bs-catalog-row button[data-a="delete"]:hover{color:#e04848}.bs-catalog-row .bs-catalog-name{text-align:left;padding:2px 6px;color:var(--bs-text,#222);min-width:0}' +
+      '.bs-catalog-name b,.bs-catalog-name span,.bs-catalog-meta small{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}' +
+      '.bs-catalog-name span,.bs-catalog-meta small,.bs-catalog-empty,.bs-catalog-preview{color:var(--bs-muted,#888);font-size:12px;margin-top:2px}' +
+      '.bs-catalog-meta{text-align:right}.bs-catalog-meta b{font-variant-numeric:tabular-nums}' +
+      '#bsTar .bs-tar-grip{display:grid;place-items:center;cursor:grab}.bs-tar-grip:active{cursor:grabbing}.bs-tar-grip svg{pointer-events:none}' +
       '.bs-dragging{opacity:.45}.bs-drop-before{box-shadow:0 -2px var(--bs-accent,#3b82f6)}.bs-drop-after{box-shadow:0 2px var(--bs-accent,#3b82f6)}' +
-      '.bs-tr.bs-sr{grid-template-columns:150px minmax(0,1fr) 24px}' +
-      '.bs-th{margin-bottom:4px;font-size:11.5px;color:var(--bs-muted,#888)}.bs-th span{padding-left:2px}' +
-      '.bs-tbody{max-height:min(420px,calc(100vh - 300px));overflow:auto;padding-right:2px}' +
-      '.bs-tr input,.bs-tr textarea{width:100%;min-width:0;box-sizing:border-box;height:30px;padding:5px 8px;border:1px solid var(--bs-border,#D9E0E7);border-radius:7px;' +
-      'background:var(--bs-panel,#fff);color:var(--bs-text,#222);font:inherit;font-size:12.5px;outline:none;resize:none;line-height:18px}' +
-      '.bs-tr input[data-f="u"]{color:var(--bs-muted,#888)}.bs-tr input[data-f="p"]{text-align:right;font-variant-numeric:tabular-nums}' +
-      '.bs-tr input:focus,.bs-tr textarea:focus{border-color:var(--bs-accent,#3b82f6);color:var(--bs-text,#222)}' +
-      '.bs-tr.bs-bad input[data-f="k"],.bs-tr.bs-bad input[data-f="u"],.bs-tr.bs-bad textarea{border-color:#e04848}' +
-      '.bs-tr > i{font-style:normal;height:30px;display:flex;align-items:center;justify-content:center;border-radius:7px;color:var(--bs-muted,#888);cursor:pointer;font-size:17px}' +
-      '.bs-tr > i:hover{background:rgba(224,72,72,.12);color:#e04848}' +
-      '.bs-tar-add{margin-top:2px;padding:5px 10px;border:1px dashed var(--bs-border,#D9E0E7);border-radius:7px;background:none;color:var(--bs-accent,#3b82f6);font-size:12.5px;cursor:pointer}' +
-      '.bs-tar-add:hover{background:var(--bs-hover,#f5f7fa)}' +
-      '.bs-tar-foot{display:flex;align-items:center;gap:10px;margin-top:12px;font-size:11.5px}.bs-tar-note{color:var(--bs-muted,#888)}' +
+      '.bs-tbody{max-height:min(460px,calc(100dvh - 205px));overflow:auto}.bs-catalog-empty{text-align:center;padding:18px 0}' +
+      '.bs-catalog-form{display:grid;gap:12px;max-height:calc(100dvh - 150px);overflow:auto;padding:6px 2px}' +
+      '.bs-catalog-form label{display:grid;gap:4px;min-width:0;color:var(--bs-muted,#888)}' +
+      '.bs-catalog-fields{display:grid;grid-template-columns:repeat(auto-fit,minmax(145px,1fr));gap:10px}' +
+      '.bs-catalog-form input,.bs-catalog-form select,.bs-catalog-form textarea{width:100%;min-width:0;box-sizing:border-box;padding:7px 9px;border:1px solid var(--bs-border,#D9E0E7);border-radius:7px;background:var(--bs-panel,#fff);color:var(--bs-text,#222);font:inherit}' +
+      '.bs-catalog-actions{justify-content:flex-end;margin:0}.bs-tar-foot{display:flex;align-items:center;gap:8px;margin-top:12px}' +
       '.bs-tar-st{margin-left:auto;font-size:12px;color:#1f9d55}.bs-tar-st.bs-warn{color:#e04848}' +
-      '.bs-tar-foot button{padding:5px 10px;border:1px solid var(--bs-border,#D9E0E7);border-radius:7px;background:none;color:var(--bs-text,#222);font:inherit;font-size:12px;cursor:pointer}' +
-      '.bs-tar-foot button:hover{background:var(--bs-hover,#f5f7fa)}' +
-      '.bs-tar-tabs{margin-bottom:10px}.bs-sale-share[hidden],#bsSale button[hidden]{display:none!important}.bs-tar-pane[hidden]{display:none}' +
+      '.bs-tar-foot button,.bs-catalog-actions button{padding:6px 10px;border:1px solid var(--bs-border,#D9E0E7);border-radius:7px;background:none;color:var(--bs-text,#222)}' +
+      '.bs-tar-foot button:hover,.bs-catalog-actions button:hover{background:var(--bs-hover,#f5f7fa)}' +
+      '.bs-sale-share[hidden],#bsSale button[hidden]{display:none!important}' +
       '#bsTarHint{position:fixed;z-index:2500;display:none;max-width:520px;padding:6px 10px;border-radius:9px;font-size:12.5px;background:rgba(229,62,62,.95);color:#fff;box-shadow:0 4px 14px rgba(0,0,0,.18)}' +
       '#bsTarHint.bs-ok{background:rgba(34,165,90,.95)}';
     document.head.appendChild(st);
@@ -1768,7 +1791,7 @@
   const curMine = () => { const m = jget(MINE_KEY, {}); return m.d === ddmm(new Date()) ? !!m.v : null; };
   const repHas = r => ['bought', 'sum', 'links', 'leads'].some(k => +r[k]);
   // в архив – только то, что нужно для статистики, без лишних полей
-  const histSale = x => ({ id: x.id, dlg: x.dlg, name: x.name, price: x.price, disc: x.disc, mops: x.mops, share: x.share, cnt: x.cnt, countSale: x.countSale, fio: x.fio, who: x.who, email: x.email, pay: x.pay, prem: x.prem, premM: x.premM, sh: x.sh, shT: x.shT, shAlso: x.shAlso });
+  const histSale = x => ({ id: x.id, dlg: x.dlg, name: x.name, price: x.price, disc: x.disc, mops: x.mops, share: x.share, cnt: x.cnt, countSale: x.countSale, productKind: x.productKind, tarKey: x.tarKey, fio: x.fio, who: x.who, email: x.email, pay: x.pay, prem: x.prem, premM: x.premM, sh: x.sh, shT: x.shT, shAlso: x.shAlso });
   const histRep = r => { const o = {}; ['leads', 'blocks', 'chats', 'links', 'bought', 'sum', 'rem'].forEach(k => { if (r[k] != null && r[k] !== '') o[k] = +r[k] || 0; }); return o; };
   // true – если запись получилась (если место в браузере кончилось – выкидываем самые старые смены)
   function histPush(e) {
@@ -1817,7 +1840,7 @@
     const tags = tarTags(t.k).tags;
     const subj = tags.has('комбо') ? 'Математика + Русский язык' : tags.has('баз') ? 'Базовая математика' : tags.has('рус') ? 'Русский язык' : tags.has('мат') ? 'Математика' : '';
     const cur = tags.has('сам') ? ' (самоподготовка)' : tags.has('кур') ? ' (с куратором)' : '';
-    const name = t.n || ('Годовой курс ЕГЭ' + (subj ? ' | ' + subj + cur : ''));
+    const name = t.n || (subj ? 'Годовой курс ЕГЭ | ' + subj + cur : t.k);
     const namedMonth = name.slice(name.lastIndexOf('|') + 1).trim().toLowerCase();
     if (tags.has('бронь') && !MONTHS.includes(namedMonth)) return name + ' | ' + MONTHS[new Date().getMonth()];
     return name;
@@ -1852,7 +1875,11 @@
   const saleMine = x => !meSet() || !x.mops.length || x.mops.includes(meName());
   // доля, которая идёт в отчёт: продажа не на меня (cnt === false) хранится в списке, но не считается
   const saleShare = s => s && s.cnt !== false ? s.share : 0;
-  const saleCount = s => s?.countSale === false ? 0 : saleShare(s);
+  const saleCounts = s => s.countSale ?? defaultCount(saleKind(s));
+  const saleCount = s => s && saleCounts(s) ? r2(shareX(saleShare(s)) * (saleKind(s) === 'Комбо' ? 2 : 1)) : 0;
+  const saleKindField = '<label><span>Тип продукта</span><select data-k="productKind">' + productOptions + '</select></label>';
+  // Ручные записи в отчёте считаем как чеки, а у известных оплат берём их долю без веса тарифа.
+  const checkCount = (sold, sales) => Math.max(0, r2((+sold || 0) + sales.reduce((a, x) => a + r2(shareX(saleShare(x))) - saleCount(x), 0)));
   const saleCountField = '<label class="bs-count-sale"><input type="checkbox" data-k="countSale"> <span>Учитывать в количестве продаж</span></label>';
   // скидка: число – в рублях, «10%» – процент от цены; итог = цена − скидка, от итога считается отчёт
   function saleDisc(s) {
@@ -1898,7 +1925,6 @@
       quote: '',
       who: ((document.querySelector('.dialogs_list_item.active .dialogs_list_person_name') || {}).textContent || '').trim(),
     };
-    let countManual = !!old;
     const mopChoices = saleMopChoices(x.mops);
     if (!old) x.share = shareFor(x.mops.length);
     // новую продажу можно отнести к прошлому дню – тогда она уйдёт в смену этого дня в истории, а не в текущую
@@ -1924,7 +1950,7 @@
       '<div class="bs-sale-cols"><div class="bs-sale-form">' +
       sec('Покупка', row('<label class="bs-sf-w2"><span>Тариф</span><select data-k="tar"><option value="">– выбери –</option>' + tars.map((t, i) => '<option value="' + i + '">' + esc(t.k) + (t.p ? ' · ' + rub(t.p) : '') + '</option>').join('') + '<option value="own">другой (ввести вручную)</option></select></label>',
         old ? '' : '<label><span>Дата продажи</span><input data-k="day" type="date" value="' + isoOf(dmyDate(curD)) + '" max="' + isoOf(new Date()) + '"></label>') +
-        field('name', 'Название в отчёте', 'Годовой курс ЕГЭ | …') + row(field('price', 'Цена, ₽', '0'), field('disc', 'Скидка', '₽ или 10%')) + saleCountField) +
+        field('name', 'Название в отчёте', 'Годовой курс ЕГЭ | …') + row(field('price', 'Цена, ₽', '0'), field('disc', 'Скидка', '₽ или 10%')) + row(saleKindField, saleCountField)) +
       sec('Участники продажи', '<div class="bs-sf-team"><label><span>МОП</span>' + saleMopChips(mopChoices) + '</label>' +
         '<label class="bs-sale-share"><span>Доля продажи</span><div class="bs-chips" data-g="share">' + SHARES.map(([v, t]) => '<em data-v="' + v + '">' + t + '</em>').join('') + '</div></label></div>') +
       sec('Оплата и премия', payChips(), 'bs-sf-pay') +
@@ -1946,7 +1972,8 @@
       box.querySelectorAll('[data-g="share"] em').forEach(e => e.classList.toggle('bs-on', +e.dataset.v === x.share));
       prev.value = saleText(x);
       prev.style.height = 'auto'; prev.style.height = prev.scrollHeight + 2 + 'px';
-      inp('countSale').checked = x.countSale !== false;
+      inp('countSale').checked = saleCounts(x);
+      inp('productKind').value = x.productKind || '';
       const mine = saleMine(x);
       inp('countSale').disabled = !mine;
       box.querySelector('.bs-sale-share').hidden = !mine;
@@ -1955,7 +1982,7 @@
       premPaint(box, x, old, ymOf(day), mine);
       if (!mine) return void (note.textContent = 'Продажа не на тебя (' + meName() + ') – будет в списке продаж, чтобы дописать данные, но в «Продано» и сумму не пойдёт.');
       const part = Math.round(saleTotal(x) * shareX(x.share));
-      note.textContent = (meSet() ? '' : 'Не выбрано, кто ты («Продажи за смену» → «Я: …») – считаю продажу твоей. ') + (past() ? 'В смену ' + day.slice(0, 5) + ' в истории' : 'В отчёт смены') + ': продано +' + r2s(x.countSale === false ? 0 : x.share) + ', сумма +' + rub(part) + ' ₽' + (saleDone(x) ? '' : ' · почту и имя можно дописать потом');
+      note.textContent = (meSet() ? '' : 'Не выбрано, кто ты («Продажи за смену» → «Я: …») – считаю продажу твоей. ') + (past() ? 'В смену ' + day.slice(0, 5) + ' в истории' : 'В отчёт смены') + ': продано +' + r2s(saleCount({ ...x, cnt: true })) + ', сумма +' + rub(part) + ' ₽' + (saleDone(x) ? '' : ' · почту и имя можно дописать потом');
     };
     box.addEventListener('input', ev => {
       const k = ev.target.dataset.k;
@@ -1967,11 +1994,10 @@
         return paint();
       }
       if (k === 'countSale') {
-        countManual = true;
         x.countSale = ev.target.checked;
       } else {
         x[k] = ev.target.value;
-        if (k === 'name' && !countManual) x.countSale = countsByName(x.name);
+        if (k === 'productKind') delete x.pay;
       }
       paint();
     });
@@ -1979,12 +2005,13 @@
       const v = ev.target.value, t = v === '' ? null : tars[+v];
       delete x.tar;
       x.tarKey = t?.k;
-      countManual = !!t;
       if (t) {
         x.name = tarName(t); x.price = t.p;
         inp('name').value = x.name; inp('price').value = x.price;
       } else if (v === 'own') inp('name').focus();
-      x.countSale = t ? tariffCounts(t) : countsByName(x.name);
+      delete x.pay;
+      x.productKind = t ? tariffKind(t) : undefined;
+      x.countSale = t?.countSale ?? undefined;
       paint();
     });
     const save = () => {
@@ -2329,7 +2356,7 @@
     const ps = premOn() ? premSum(sales) : null, c = premK(ym);
     const prem = ps ? Math.round(ps.v * c.k) : tm ? Math.round(tm.prem) : null, shifts = Math.round(rate.sum / rate.n * days);
     return { ym, es, sales, days, rate, c, ps, prem, fromTab: !ps && !!tm, shifts, sal: (prem || 0) + shifts,
-      sold: Math.round(tot('bought') * 100) / 100, sum: tot('sum'), links: tot('links'), leads: tot('leads') };
+      sold: r2(tot('bought')), checks: checkCount(tot('bought'), sales), sum: tot('sum'), links: tot('links'), leads: tot('leads') };
   }
   // карточка-подсказка к зарплате: из чего сложилась
   function salTip(s) {
@@ -2469,7 +2496,7 @@
     // средние за смену
     const sd = x => Math.max(1, x.days), tile = (t, v, a, b) => '<div><span>' + t + '</span><b>' + v + '</b>' + delta(a, b, pmon) + '</div>';
     const avgs = '<div class="bs-st-tiles">' +
-      tile('Средний чек', s.sold ? rub(s.sum / s.sold) + ' ₽' : '–', s.sold ? s.sum / s.sold : null, pv.sold ? pv.sum / pv.sold : 0) +
+      tile('Средний чек', s.checks ? rub(s.sum / s.checks) + ' ₽' : '–', s.checks ? s.sum / s.checks : null, pv.checks ? pv.sum / pv.checks : 0) +
       tile('Продаж за смену', d1(s.sold / sd(s)), s.sold / sd(s), pv.days ? pv.sold / pv.days : 0) +
       tile('Сумма за смену', rub(s.sum / sd(s)) + ' ₽', s.sum / sd(s), pv.days ? pv.sum / pv.days : 0) +
       (s.prem != null ? tile('Премия за смену', rub(s.prem / sd(s)) + ' ₽', s.prem / sd(s), pv.days && pv.prem ? pv.prem / pv.days : 0) :
@@ -2727,7 +2754,7 @@
       // лиды, чаты, ссылки – только за мои смены (в чужую смену CRM могла что-то насчитать); продажи и сумма – за все
       const WORK = ['leads', 'blocks', 'chats', 'links'];
       const tot = k => shifts.reduce((a, e) => a + (WORK.includes(k) && !shiftMine(e) ? 0 : +e.rep[k] || 0), 0);
-      const bought = Math.round(tot('bought') * 100) / 100, sum = tot('sum');
+      const bought = r2(tot('bought')), sum = tot('sum'), checks = checkCount(bought, shifts.flatMap(e => e.sales || []));
       const open = new Set([...body.querySelectorAll('.bs-hist-row.open')].map(r => r.dataset.k)), sheetOn = !!sheetUrl();
       if (histKeep) { open.add(histKeep); histKeep = null; }
       // сверка со строками таблицы: что есть только там – к своему дню (дня нет в истории – отдельной строкой)
@@ -2771,7 +2798,7 @@
         return '<span class="bs-hist-prem' + (bad || p.miss ? ' bs-warn' : '') + '" title="' + tip + '">' + txt + '</span>';
       };
       body.innerHTML =
-        statsHtml([['Смен', shifts.length + (shifts.some(e => !shiftMine(e)) ? '<small> · моих ' + shifts.filter(shiftMine).length + '</small>' : '')], ['Лиды · чаты', tot('leads') + '<small> · ' + tot('chats') + '</small>'], ['Продано', bought >= 10 ? rub(bought) : frac(bought)], ['Сумма', rub(sum) + ' ₽'], ['Ср. чек', bought ? rub(Math.round(sum / bought)) + ' ₽' : '–']]
+        statsHtml([['Смен', shifts.length + (shifts.some(e => !shiftMine(e)) ? '<small> · моих ' + shifts.filter(shiftMine).length + '</small>' : '')], ['Лиды · чаты', tot('leads') + '<small> · ' + tot('chats') + '</small>'], ['Продано', bought >= 10 ? rub(bought) : frac(bought)], ['Сумма', rub(sum) + ' ₽'], ['Ср. чек', checks ? rub(sum / checks) + ' ₽' : '–']]
           .concat(pOn ? [['Премия', '<i title="Посчитано помощником по продажам' + (ps.miss ? ', без премии ' + ps.miss + ' – их надо вписать вручную' : '') + (tab ? '\nВ таблице за эти дни: ' + rubK(prem) + ' ₽' : '') + '">' + rubK(ps.v) + ' ₽' + (ps.miss ? '<small class="bs-prem-q"> ?' + ps.miss + '</small>' : '') + '</i>']] :
             tab ? [['Премия', rub(prem) + ' ₽']] : [])) +
         syncCard(from, to, cnt, fresh) +
@@ -3024,7 +3051,7 @@
       '<div class="bs-hedit-2">' + field('price', 'Цена, ₽') + field('disc', 'Скидка', '₽ или 10%') + '</div>' +
       '<label><span>Менеджеры</span>' + saleMopChips(mopChoices) + '</label>' +
       '<label class="bs-sale-share"><span>Доля продажи</span><div class="bs-chips" data-g="share">' + SHARES.map(([v, t]) => '<em data-v="' + v + '">' + t + '</em>').join('') + '</div></label>' +
-      saleCountField + payChips() + field('email', 'Почта') + '<div class="bs-sale-note"></div>' +
+      saleKindField + saleCountField + payChips() + field('email', 'Почта') + '<div class="bs-sale-note"></div>' +
       (x.dlg ? '<a class="bs-hedit-chat" href="/app/messenger/?dialogId=' + encodeURIComponent(x.dlg) + '" target="_blank">Открыть чат ↗</a>' : '') + '</div>' +
       '<div class="bs-rep-btns"><button data-a="del" class="bs-sale-del">Удалить</button><span class="bs-tar-st"></span><button data-a="back">Назад</button><button data-a="save" class="bs-main">Сохранить</button></div></div>';
     document.body.appendChild(wrap);
@@ -3037,7 +3064,8 @@
       box.querySelectorAll('[data-g="share"] em').forEach(m => m.classList.toggle('bs-on', +m.dataset.v === +x.share));
       box.querySelector('.bs-sale-share').hidden = !x.cnt;
       const count = box.querySelector('[data-k="countSale"]');
-      count.checked = x.countSale !== false;
+      count.checked = saleCounts(x);
+      box.querySelector('[data-k="productKind"]').value = x.productKind || '';
       count.disabled = !x.cnt;
       payPaint(box, x, x.cnt);
       premPaint(box, x, old, ymOf(e.d), x.cnt);
@@ -3047,7 +3075,13 @@
         (x.sh ? ' · уже в таблице: тип продукта, оплату, сумму, почту и число менеджеров там поправишь кнопкой «↻ табл.»' : '');
     };
     paint();
-    box.addEventListener('input', ev => { const k = ev.target.dataset.k; if (k) { x[k] = k === 'countSale' ? ev.target.checked : ev.target.value; paint(); } });
+    box.addEventListener('input', ev => {
+      const k = ev.target.dataset.k;
+      if (!k) return;
+      x[k] = k === 'countSale' ? ev.target.checked : ev.target.value;
+      if (k === 'productKind') delete x.pay;
+      paint();
+    });
     // в истории могли что-то поменять в другой вкладке – перечитываем и сверяем перед записью
     const fresh = () => { const h2 = histGet(), e2 = h2[hi]; return e2 && String(e2.end) === String(end) && JSON.stringify(e2.sales?.[si]) === JSON.stringify(old) ? { h2, e2 } : null; };
     box.addEventListener('click', ev => {
@@ -3096,9 +3130,11 @@
     ['Доплата на лучш тариф (месяц)', 'Доплата мес.'], ['Доплата на лучш тариф (год)', 'Доплата год'],
     ['ВЫЧЕТ ЛШ: 1 предмет куратор', 'Вычет ЛШ 1 кур.'], ['ВЫЧЕТ ЛШ: 1 предмет самоподготовка', 'Вычет ЛШ 1 сам.'],
     ['ВЫЧЕТ ЛШ: комбо куратор', 'Вычет ЛШ комбо кур.'], ['ВЫЧЕТ ЛШ: комбо самоподготовка', 'Вычет ЛШ комбо сам.']];
+  const saleProduct = x => PRODUCT_KINDS.includes(x.productKind) ? x.productKind : kindByName([x.name, x.tarKey].join(' '));
   function payGuess(x) {
-    if (bookingTariff.test(x.name) && !topUpTariff.test(x.name)) return 'Бронь';
-    if (higherMathTariff.test(x.name)) return 'Высшая математика';
+    const kind = saleProduct(x);
+    if (kind === 'Бронь') return 'Бронь';
+    if (kind === 'Высшая') return 'Высшая математика';
     if (/летн/i.test(x.name)) return 'Летняя школа';
     return saleTotal(x) >= 15000 ? 'Год' : 'Месяц';
   }
@@ -3107,7 +3143,18 @@
     const pay = salePay(x);
     if (pay === 'Бронь') return 'Бронь';
     if (pay === 'Высшая математика') return 'Высшая';
-    return /комбо|математика \+ русский/i.test(x.name) ? 'Комбо' : '1 предмет';
+    return saleProduct(x) === 'Комбо' ? 'Комбо' : '1 предмет';
+  }
+  // Переносим разницу в отчёт, сохраняя ручные добавления и суммы.
+  function migrateSaleCounts(rep, sales, text) {
+    if (!rep || rep.salesCountV2 || rep.bought == null || !sales?.length) return text;
+    const before = +rep.bought || 0;
+    const delta = sales.reduce((a, x) => a + saleCount(x) - (x.countSale === false ? 0 : +saleShare(x) || 0), 0);
+    rep.bought = Math.max(0, r2(before + delta));
+    rep.salesCountV2 = 1;
+    const line = 'купили (кол-во программ) - ';
+    const oldCount = String(before).replace('.', ',');
+    return typeof text === 'string' ? text.split('\n').map(row => row === line + oldCount ? line + String(rep.bought).replace('.', ',') : row).join('\n') : text;
   }
   const PAY_GR = { 5: 'Доплата', 7: 'Вычет ЛШ' };
   const payChips = () => '<label class="bs-sale-pay"><span>Оплата <small>(для таблицы и премии)</small></span><div class="bs-chips bs-pay" data-g="pay">' +
@@ -3219,7 +3266,7 @@
     const t = x.sh && x.shT;
     if (!t) return [];
     const kind = saleKind(x), pay = salePay(x);
-    if (kind !== 'Бронь' && kind !== 'Высшая' && x.pay !== pay) return [];
+    if (kind === '1 предмет' && !x.productKind && x.pay !== pay) return [];
     return [
       t.kind != null && t.kind !== kind && 'тип продукта (B) ' + (t.kind || 'пусто') + ' → ' + kind,
       t.pay != null && t.pay !== pay && 'тип оплаты (F) ' + (t.pay || 'пусто') + ' → ' + pay,
@@ -3461,14 +3508,14 @@
   });
   // строка таблицы → продажа в историю (уже записана в таблице – сразу ✓). ФИО и тариф потом можно поправить
   const tabSale = (r, n) => ({ id: Date.now().toString(36) + r.row + 'r' + (n || 0), dlg: r.dlg, name: r.name, price: r.sum, disc: '', mops: [], share: shareFor(r.mops || 1), cnt: true,
-    fio: '', who: '', email: r.email, pay: PAYS.some(p => p[0] === r.pay) ? r.pay : undefined, sh: 1, shT: shTab(r) });
+    fio: '', who: '', email: r.email, productKind: PRODUCT_KINDS.includes(r.kind) ? r.kind : undefined, countSale: r.kind === 'Доплата' ? false : undefined, pay: PAYS.some(p => p[0] === r.pay) ? r.pay : undefined, sh: 1, shT: shTab(r) });
   // оплаты дня, которые есть только в таблице
   function onlyHtml(e, rs) {
     if (!rs.length) return '';
     const add = !e.now;   // в идущую смену не добавляем – она ещё не в истории
     return '<div class="bs-hist-onlyh"><span>Только в таблице – в помощнике этих оплат нет</span>' + (add && rs.length > 1 ? '<button data-a="tabadd" data-d="' + e.d + '" class="bs-hist-sh">+ все</button>' : '') + '</div>' +
       rs.map(r => '<div class="bs-hist-s bs-hist-only" title="' + esc(r.sheet + ', стр. ' + r.row + (r.email ? ', ' + r.email : '')) + '"><span>' + esc(r.name || 'без продукта') + (r.dlg ? '' : ' <small>(без ссылки на чат)</small>') + '</span>' +
-        '<span>' + rub(r.sum) + ' ₽ · ' + frac(shareFor(r.mops || 1)) + '</span>' +
+        '<span>' + rub(r.sum) + ' ₽ · ' + frac(saleCount(tabSale(r))) + '</span>' +
         (add ? '<button data-a="tabadd" data-r="' + esc(r.sheet + ':' + r.row) + '" class="bs-hist-sh bs-warn" title="Добавить эту оплату продажей в смену ' + e.d + '">+ сюда</button>' : '<b class="bs-hist-sh" title="Добавишь, когда закроешь смену">табл.</b>') + '<s class="bs-hist-sgap"></s></div>').join('');
   }
   // Исправляем уже найденную строку. only – одна продажа.
@@ -3834,7 +3881,8 @@
   // тот же человек: тот же чат или та же почта
   const mailOf = x => String(x.email || '').trim().toLowerCase();
   const samePerson = (s, x) => s.dlg === x.dlg || !!mailOf(s) && mailOf(s) === mailOf(x);
-  function parseSales(text) {
+  function parseSales(text, knownTariff = () => false) {
+    const isProduct = name => isSpecialTariff(name) || comboTariff.test(name) || knownTariff(name);
     const parts = [];
     let cur = null;
     text.split('\n').forEach(raw => {
@@ -3876,11 +3924,11 @@
       const skip = i => i === iSum || i === iMop || i === iSrc || quoted[i];
       // «Матклуб, 10 класс | Бронь» легко принять за ФИО по первому слову.
       const iProduct = lines.findIndex((l, i) => !skip(i) && (iSrc < 0 || i < iSrc) &&
-        !isInfo(l) && isSpecialTariff(l));
-      const inlineFio = x.name && !isSpecialTariff(x.name) && fioIn(x.name);
+        !isInfo(l) && isProduct(l));
+      const inlineFio = x.name && !isProduct(x.name) && fioIn(x.name);
       const iFio = inlineFio ? iSum : lines.findIndex((l, i) => !skip(i) && i !== iProduct && fioIn(l));
       if (iFio >= 0) x.fio = inlineFio || fioIn(lines[iFio]);
-      if (iProduct >= 0 && !isSpecialTariff(x.name)) x.name = lines[iProduct];
+      if (iProduct >= 0 && !isProduct(x.name)) x.name = lines[iProduct];
       if (iSrc >= 0) x.src = lines[iSrc].replace(/^(источник|ист)\S*\s*[:-]?\s*/i, '');
       if (!x.name) {
         const iName = lines.findIndex((l, i) => i !== iSum && i !== iMop && i !== iFio && (iSrc < 0 || i < iSrc) && !isInfo(l));
@@ -3944,15 +3992,22 @@
       const prior = histGet().filter(e => e.d !== td).flatMap(e => e.sales.map(s => ({ s, d: e.d })))
         .concat(td ? salesGet().map(s => ({ s, d: now })) : [], have.map(s => ({ s, d: td || now })));
       const paid = o => o.d.slice(0, 5) + ' – ' + rub(saleTotal(o.s)) + ' ₽';
-      const tars = jget(TAR_KEY, []);
-      found = parseSales(ta.value).map((x, i, all) => {
+      const tariffs = new Map();
+      jget(TAR_KEY, []).forEach(t => {
+        const keys = new Set([t.k, t.n, tarName(t)].filter(Boolean).map(norm));
+        keys.forEach(k => tariffs.set(k, tariffs.has(k) ? null : t));
+      });
+      found = parseSales(ta.value, name => tariffs.has(norm(name))).map((x, i, all) => {
         const k = i + ':' + x.dlg + ':' + x.price, forced = force.has(k);
         // клик по строке («всё-таки добавить») – отдельная продажа, ничего не дописываем
         const twin = x.bad || forced ? null : have.find(s => impSame(s, x));
         Object.assign(x, { k, mine: !x.bad && x.mops.includes(me), dup: !!twin, twin: !!twin, fill: twin ? impFill(twin, x, !td) : [], seen: '', warn: '' });
         if (x.bad) return x;
-        const matches = tars.filter(t => [t.k, tarName(t)].some(n => norm(n) === norm(x.name)));
-        x.countSale = twin ? twin.countSale !== false : matches.length === 1 ? tariffCounts(matches[0]) : countsByName(x.name);
+        const tariff = tariffs.get(norm(x.name));
+        x.productKind = twin ? twin.productKind : tariff ? tariffKind(tariff) : undefined;
+        x.countSale = twin ? twin.countSale : tariff?.countSale ?? undefined;
+        x.share = twin ? twin.share : shareFor(x.mops.length);
+        x.cnt = x.mine;
         if (twin) return x;
         // та же оплата уже внесена – скорее всего, в ТГ продублировали (ежемесячных оплат у нас нет)
         const same = prior.find(o => samePerson(o.s, x) && String(o.s.price) === x.price);
@@ -3965,7 +4020,7 @@
       const ok = found.filter(x => !x.bad && !x.dup), my = ok.filter(x => x.mine), fills = found.filter(x => x.fill.length);
       out.innerHTML = found.length ? found.map(x =>
         '<div class="bs-imp-row' + (!x.bad && !x.dup ? '' : ' bs-off') + '"' + (x.seen || x.twin ? ' data-k="' + esc(x.k) + '" title="' + (x.dup ? 'Если это другая оплата – нажми, добавлю отдельно' : 'Нажми, чтобы не добавлять') + '"' : '') + '><b>' + esc(x.fio || 'чат ' + x.dlg) + x.mops.map(m => '<s class="bs-mop" data-m="' + esc(m) + '">' + esc(m) + '</s>').join('') + '</b>' +
-        '<em>' + (x.price ? rub(saleTotal(x)) + ' ₽' : '?') + ' · в счётчик ' + (x.mine && x.countSale !== false ? r2s(shareFor(x.mops.length)) : '0') + '</em><span>' + esc(x.name) + '</span>' +
+        '<em>' + (x.price ? rub(saleTotal(x)) + ' ₽' : '?') + ' · в счётчик ' + r2s(saleCount(x)) + '</em><span>' + esc(x.name) + '</span>' +
         '<u' + (x.warn || x.seen ? ' class="bs-warn"' : '') + '>' + (x.bad ? x.bad + ' – пропущу' : x.seen ? x.seen + (x.dup ? ' – повтор, пропущу' : ' – добавлю ещё раз') : x.fill.length ? 'уже в списке – допишу ' + x.fill.map(k => IMP_FILL[k]).join(', ') + ' (другая оплата – нажми)' : x.dup ? 'уже в списке (другая оплата – нажми)' : [x.warn, !x.mine && 'не твоя – без учёта в сумме'].filter(Boolean).join(' · ')) + '</u></div>').join('')
         : (ta.value.trim() ? '<div class="bs-tar-help">Продаж не нашёл – в тексте должна быть ссылка на чат BlueSales.</div>' : '');
       btn.disabled = !ok.length && !fills.length;
@@ -3989,7 +4044,7 @@
           h.filter(e => e.d === td).forEach(e => e.sales.forEach(sl => { const f = fills.find(x => impSame(sl, x)); if (f) impFill(sl, f, false, true); }));
           if (!histSave(h)) return;
         }
-        const xs = found.filter(x => !x.bad && !x.dup).map(f => ({ dlg: f.dlg, name: f.name, price: f.price, disc: f.disc, mops: f.mops, share: shareFor(f.mops.length), fio: f.fio, who: f.fio, email: f.email, cnt: f.mine, countSale: f.countSale }));
+        const xs = found.filter(x => !x.bad && !x.dup).map(f => ({ dlg: f.dlg, name: f.name, price: f.price, disc: f.disc, mops: f.mops, share: shareFor(f.mops.length), fio: f.fio, who: f.fio, email: f.email, cnt: f.mine, countSale: f.countSale, productKind: f.productKind }));
         if (xs.length && !histAddDay(td, xs)) return;
         openSales('hist');
         return tarHint(done(xs.length) + ' (история за ' + td + ')', true);
@@ -3999,7 +4054,7 @@
       let n = 0;
       found.filter(x => !x.bad && !x.dup).forEach(f => {
         const x = { id: Date.now().toString(36) + (n++), dlg: f.dlg, t: Date.now(), tar: 'own', name: f.name, price: f.price, disc: f.disc,
-          mops: f.mops, share: shareFor(f.mops.length), email: f.email, fio: f.fio, nick: f.nick, src: f.src, quote: f.quote, who: f.fio, imp: 1, cnt: f.mine, countSale: f.countSale };
+          mops: f.mops, share: shareFor(f.mops.length), email: f.email, fio: f.fio, nick: f.nick, src: f.src, quote: f.quote, who: f.fio, imp: 1, cnt: f.mine, countSale: f.countSale, productKind: f.productKind };
         // чужая продажа хранится в списке (cnt:false), но в «Продано» и сумму не идёт
         if (saleCount(x)) soldAdd(saleCount(x));
         sumAdd(salePart(x));
@@ -4569,4 +4624,23 @@
       '.bs-ghost .dialogs_list_item_content{padding:8px 12px!important}.bs-ghost .dialogs_list_preview{font-style:italic;opacity:.75}';
     document.head.appendChild(st);
   });
+  try {
+    if (!localStorage.getItem('bsSaleCountV2')) {
+      const history = jget(HIST_KEY, []);
+      let changed = false;
+      history.forEach(e => {
+        if (e.rep?.salesCountV2 || e.rep?.bought == null || !e.sales?.length) return;
+        e.text = migrateSaleCounts(e.rep, e.sales, e.text);
+        changed = true;
+      });
+      if (changed) localStorage.setItem(HIST_KEY, JSON.stringify(history));
+      const report = jget(REP_KEY, {}), sales = jget(SALES_KEY, {});
+      if (!report.salesCountV2 && report.d && report.d === sales.d && report.bought != null && sales.list?.length) {
+        report.text = migrateSaleCounts(report, sales.list, report.text);
+        localStorage.setItem(REP_KEY, JSON.stringify(report));
+      }
+      localStorage.setItem('bsSaleCountV2', '1');
+    }
+  } catch (e) {}
+
 })();
