@@ -25,7 +25,7 @@ test('a monthly tariff without an explicit month keeps the automatic month', () 
   assert.equal(context.tarName({ k: 'мат год кур', n: 'Математика' }), 'Математика');
 });
 
-vm.runInContext(section('  const countsByName', '  const TAR_KEY') +
+vm.runInContext(section('  const nonCountTariff', '  const TAR_KEY') +
   section('  const histSale =', '  const histRep =') +
   section('  const saleShare =', '  // один раз: суммы смен') +
   section('  function histAddDays(', '  const statsHtml ='), context);
@@ -52,4 +52,28 @@ test('a booking in history contributes money while a split top-up contributes to
   assert.equal(history[0].rep.bought, 0.5);
   assert.equal(history[0].rep.sum, 3500);
   assert.equal(history[0].sales[0].countSale, false);
+});
+
+context.MANAGERS = [['m', 'Миша'], ['k', 'Ксюша']];
+vm.runInContext(section('  const MOP_FORMS =', '  // day –'), context);
+
+test('Telegram import keeps a marked booking title and uses the amount paid, not the balance', () => {
+  const report = [
+    'https://bluesales.ru/app/messenger/?dialogId=42',
+    'Матклуб, 10 класс | Бронь',
+    '1 000 рублей (остаток 8 900 рублей)',
+    'МОП: Миша и Ксюша',
+    'Иван Петров',
+  ].join('\n');
+  const [booking] = context.parseSales(report);
+  const counts = vm.runInContext('countsByName', context);
+  assert.equal(booking.bad, '');
+  assert.equal(booking.name, 'Матклуб, 10 класс | Бронь');
+  assert.equal(booking.fio, 'Иван Петров');
+  assert.equal(booking.price, '1000');
+  assert.equal(booking.mops.length, 2);
+  assert.equal(counts(booking.name), false);
+  const [topUp] = context.parseSales(report.replace('| Бронь', '| Доплата за бронь'));
+  assert.match(topUp.name, /Доплата за бронь/);
+  assert.equal(counts(topUp.name), true);
 });
