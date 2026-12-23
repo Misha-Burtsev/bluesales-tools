@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         BlueSales – помощник
 // @namespace    bluesales-sounds
-// @version      1.67.1
+// @version      1.67.2
 // @description  Звуки, избранные смайлики и поиск по ним, переключатель темы, таймер «клиент ждёт», черновики по чатам, поиск по быстрым фразам, предпросмотр чата без прочтения в мессенджере BlueSales.
 // @match        https://bluesales.ru/*
 // @run-at       document-start
@@ -1313,7 +1313,8 @@
     const field = tariffComposerField(), existing = document.getElementById('bsTarLinkBtn');
     if (!field) { existing?.remove(); return; }
     const box = field.closest('.send_message_box');
-    if (existing && existing.nextElementSibling === box) return;
+    const send = box.closest('.dialog_box')?.querySelector('.btn-group > #btnSendMessage');
+    if (existing && (send ? existing.nextElementSibling === send : box.nextElementSibling === existing)) return;
     const link = existing || btn('bsTarLinkBtn', 'Вставить ссылку на оплату');
     if (!existing) {
       link.setAttribute('aria-label', link.title);
@@ -1325,7 +1326,8 @@
         openCatalog('tar', { field: current, chat: curDialog(), text: current.value, start: current.selectionStart, end: current.selectionEnd });
       });
     }
-    box.before(link);
+    if (send) send.before(link);
+    else box.after(link);
   }
 
   // ---------- Счётчик выставленных ссылок над смайликами ----------
@@ -2124,9 +2126,12 @@
       '.bs-tar-table-wrap .bs-catalog-body{display:flex;flex-direction:column;min-height:0;flex:1}' +
       '.bs-tar-table-wrap .bs-tbody{max-height:none;min-height:0;overflow:auto;overscroll-behavior:contain}.bs-tar-table-wrap .bs-tbody:has(.bs-tar-table){flex:1}.bs-tar-picker .bs-tar-foot{display:none}' +
       '.bs-tar-table-wrap .bs-catalog-form{align-self:center;width:min(100%,720px);box-sizing:border-box}' +
-      '#bsTarLinkBtn{align-self:center;width:34px;height:34px;border-radius:9px;color:var(--bs-muted,#7b8490)}' +
+      '.dialog_box #btnSendMessage:has(.mic_icon),.dialog_box .voice_recorder_controls{display:none!important}' +
+      '#bsTarLinkBtn{align-self:center;width:42px;height:42px;border-radius:9px;background:var(--bs-accent,#2878e6);color:#fff}' +
+      '.btn-group>#bsTarLinkBtn{align-self:stretch;height:auto;min-height:32px;border-radius:12px 0 0 12px}' +
+      '#bsTarLinkBtn+#btnSendMessage{border-radius:0!important;border-left:1px solid rgba(255,255,255,.35)!important}' +
       '#bsTarLinkBtn svg{width:20px;height:20px;pointer-events:none}' +
-      '#bsTarLinkBtn:hover,#bsTarLinkBtn:focus-visible{color:var(--bs-accent,#2878e6);background:var(--bs-hover,#f3f5f8)}' +
+      '#bsTarLinkBtn:hover{filter:brightness(1.08)}#bsTarLinkBtn:focus-visible{outline:2px solid var(--bs-accent,#2878e6);outline-offset:2px}' +
       '.bs-tar-table-wrap .bs-catalog-tools{gap:8px;flex-wrap:wrap}.bs-tar-table-wrap .bs-catalog-tools b{margin-right:auto}' +
       '.bs-tar-search,.bs-tar-group-filter,.bs-tar-period-filter{box-sizing:border-box;height:34px;padding:6px 10px;border:1px solid var(--bs-border,#D9E0E7);border-radius:7px;background:var(--bs-panel,#fff);color:var(--bs-text,#222);font:inherit}' +
       '.bs-tar-search{flex:1 1 185px;min-width:0;max-width:330px;margin-right:auto}.bs-tar-group-filter,.bs-tar-period-filter{max-width:185px}' +
