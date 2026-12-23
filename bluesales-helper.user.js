@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         BlueSales – помощник
 // @namespace    bluesales-sounds
-// @version      1.66.0
+// @version      1.67.0
 // @description  Звуки, избранные смайлики и поиск по ним, переключатель темы, таймер «клиент ждёт», черновики по чатам, поиск по быстрым фразам, предпросмотр чата без прочтения в мессенджере BlueSales.
 // @match        https://bluesales.ru/*
 // @run-at       document-start
@@ -1719,7 +1719,8 @@
       '<svg viewBox="0 0 12 16" width="12" height="16" aria-hidden="true"><path d="M4 3h.01M8 3h.01M4 8h.01M8 8h.01M4 13h.01M8 13h.01" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/></svg></button>';
     const groupOptions = () => groups.concat(NO_TAR_GROUP).map(g => '<option value="' + g.id + '">' + esc(g.name) + '</option>').join('');
     const periodOptions = TAR_PERIODS.map(p => '<option value="' + p.id + '">' + p.name + '</option>').join('');
-    const showTable = () => {
+    const cellLabels = { n: 'Название в отчёте', k: 'Сокращение', p: 'Цена, ₽', countUnits: 'В счётчик', u: 'Ссылка на оплату' };
+    const showTable = (resetScroll = true) => {
       const scroll = body.querySelector('.bs-tbody');
       const words = norm(query).trim().split(/\s+/).filter(Boolean);
       const groupsById = new Map(groups.concat(NO_TAR_GROUP).map(g => [g.id, { ...g, periods: new Map() }]));
@@ -1735,48 +1736,59 @@
       });
       const visible = [...groupsById.values()].filter(g => g.periods.size ||
         !composer && !words.length && g.id === groupFilter && periodFilter === '*');
-      const columns = composer ? 6 : 8;
-      const row = ({ x, i, name }, periodCell) => '<tr class="bs-catalog-tariff' + (periodCell ? ' bs-tar-period-start' : '') + '" data-i="' + i + '">' + periodCell +
-        (composer ? '' : '<td class="bs-tar-handle">' + grip + '</td>') +
-        '<td><button class="bs-tar-name" type="button" data-a="' + (composer ? 'insert' : 'edit') + '">' + esc(name) + '</button></td>' +
-        '<td class="bs-tar-tag">' + esc(x.k) + '</td>' +
-        '<td class="bs-tar-num">' + (x.p ? rub(x.p) + ' ₽' : '—') + '</td>' +
-        (composer ? '' : '<td class="bs-tar-num">' + countUnitsText(tariffUnits(x)) + '</td>') +
-        '<td class="bs-tar-url" title="' + esc(x.u || '') + '">' + esc((x.u || '—').replace(/^https?:\/\//i, '')) + '</td>' +
-        '<td><div class="bs-tar-row-actions">' + (composer ? '<button class="bs-catalog-secondary" type="button" data-a="insert">Вставить</button>' :
-          '<button type="button" data-a="edit" aria-label="Редактировать ' + esc(x.k) + '" title="Редактировать">✎</button>' +
-          '<button type="button" data-a="delete" aria-label="Удалить ' + esc(x.k) + '" title="Удалить">×</button>') + '</div></td></tr>';
+      const columns = composer ? 5 : 8;
+      const cell = (key, value, cls = '') => '<td class="' + cls + '">' + (composer ? esc(value) :
+        '<button class="bs-tar-cell" type="button" data-a="cell" data-field="' + key + '" title="Изменить: ' + cellLabels[key] + '">' + esc(value) + '</button>') + '</td>';
+      const row = ({ x, i, name }, periodCell, first) => '<tr class="bs-catalog-tariff' + (first ? ' bs-tar-period-start' : '') + '" data-i="' + i + '">' + periodCell +
+        (composer ? '<td><button class="bs-tar-name" type="button" data-a="insert">' + esc(name) + '</button></td>' :
+          '<td class="bs-tar-handle">' + grip + '</td>' + cell('n', name)) +
+        cell('k', x.k, 'bs-tar-tag') +
+        cell('p', x.p ? Number(x.p).toLocaleString('ru-RU', { maximumFractionDigits: 2 }) + ' ₽' : '—', 'bs-tar-num') +
+        (composer ? '' : cell('countUnits', countUnitsText(tariffUnits(x)), 'bs-tar-num')) +
+        cell('u', composer ? x.u.replace(/^https?:\/\//i, '') : x.u || '—', 'bs-tar-url') +
+        (composer ? '' : '<td><div class="bs-tar-row-actions">' +
+          '<button type="button" data-a="edit" aria-label="Редактировать ' + esc(x.k) + '" title="Открыть карточку">✎</button>' +
+          '<button type="button" data-a="delete" aria-label="Удалить ' + esc(x.k) + '" title="Удалить">×</button></div></td>') + '</tr>';
       scroll.innerHTML = visible.length ? '<table class="bs-tar-table"><thead><tr><th scope="col" class="bs-tar-period-head">Период</th>' +
         (composer ? '' : '<th class="bs-tar-handle" aria-label="Порядок"></th>') +
         '<th scope="col">Название в отчёте</th><th scope="col" class="bs-tar-tag">Сокращение</th><th scope="col" class="bs-tar-num bs-tar-price">Цена, ₽</th>' +
         (composer ? '' : '<th scope="col" class="bs-tar-num bs-tar-units">В счётчик</th>') +
-        '<th scope="col" class="bs-tar-url">Ссылка на оплату</th><th class="bs-tar-actions-head" aria-label="Действия"></th></tr></thead>' +
+        '<th scope="col" class="bs-tar-url">Ссылка на оплату</th>' + (composer ? '' : '<th class="bs-tar-actions-head" aria-label="Действия"></th>') + '</tr></thead>' +
         visible.map(g => '<tbody class="bs-tar-subject" data-subject="' + g.id + '" style="--tar-color:' + g.color + '">' +
           '<tr class="bs-tar-group-row" data-group="' + g.id + '"><th colspan="' + columns + '">' +
           esc(g.name) + (!composer && g.id ? '<button data-a="group-edit" type="button" aria-label="Редактировать группу ' + esc(g.name) + '" title="Редактировать группу">✎</button>' : '') + '</th></tr>' +
           (!g.periods.size ? '<tr><td colspan="' + columns + '" class="bs-tar-empty-group">В этой группе пока нет тарифов</td></tr>' : '') +
           TAR_PERIODS.filter(p => g.periods.has(p.id)).map(p => {
             const rows = g.periods.get(p.id);
-            return rows.map((item, i) => row(item, i ? '' : '<th class="bs-tar-period" data-period="' + p.id +
-              '" rowspan="' + rows.length + '">' + p.name + '</th>')).join('');
+            return rows.map((item, i) => row(item, composer ? '<td class="bs-tar-period">' + (i ? '' : p.name) + '</td>' :
+              i ? '' : '<th class="bs-tar-period" data-period="' + p.id + '" rowspan="' + rows.length + '">' + p.name + '</th>', !i)).join('');
           }).join('') + '</tbody>').join('') + '</table>' : '<p class="bs-catalog-empty">' +
         (query || groupFilter !== '*' || periodFilter !== '*' ? 'По этому запросу ничего не найдено.' :
           composer ? 'В тарифах пока нет ссылок на оплату.' : 'Тарифов пока нет.') + '</p>';
-      scroll.scrollTop = 0;
+      if (resetScroll) scroll.scrollTop = 0;
+    };
+    let catalogScroll = 0;
+    const showSettings = () => {
+      if (editing === null) catalogScroll = body.querySelector('.bs-tbody')?.scrollTop || 0;
+      wrap.classList.toggle('bs-tar-settings', isTariff);
     };
     const showList = () => {
       editing = null;
+      wrap.classList.remove('bs-tar-settings');
       wrap.querySelectorAll('.bs-tar-foot button').forEach(b => { b.hidden = !!composer; });
       if (isTariff) {
         body.innerHTML = '<div class="bs-catalog-tools"><input class="bs-tar-search" type="search" aria-label="Поиск по тарифам" placeholder="Поиск по тегам и названию">' +
           '<select class="bs-tar-group-filter" aria-label="Фильтр по группе"><option value="*">Все группы</option>' + groupOptions() + '</select>' +
           '<select class="bs-tar-period-filter" aria-label="Фильтр по периоду"><option value="*">Все периоды</option>' + periodOptions + '</select>' +
           (composer ? '' : '<button class="bs-catalog-secondary" type="button" data-a="groups">Группы</button><button class="bs-catalog-main" type="button" data-a="add">+ Добавить тариф</button>') +
-          '</div><div class="bs-tbody"></div>';
+          '</div><div class="bs-tbody"></div><p class="bs-tar-table-help">' + (composer ?
+            'Нажми на строку, чтобы вставить ссылку в черновик.' :
+            'Нажми на ячейку, чтобы изменить её. Enter сохраняет, Esc отменяет. Карандаш открывает карточку тарифа.') + '</p>';
         body.querySelector('.bs-tar-search').value = query;
         body.querySelector('.bs-tar-group-filter').value = groupFilter;
         body.querySelector('.bs-tar-period-filter').value = periodFilter;
         showTable();
+        body.querySelector('.bs-tbody').scrollTop = catalogScroll;
         return;
       }
       body.innerHTML = '<div class="bs-catalog-tools"><p class="bs-tar-help">Вставь <code>{ключ фразы}</code> в чат, чтобы подставить её текст.</p>' +
@@ -1788,6 +1800,7 @@
           '<p class="bs-catalog-empty">Своих фраз пока нет.</p>') + '</div>';
     };
     const groupView = html => {
+      showSettings();
       editing = 'groups';
       wrap.querySelectorAll('.bs-tar-foot button').forEach(b => { b.hidden = true; });
       body.innerHTML = html;
@@ -1797,14 +1810,15 @@
         '<div class="bs-tbody">' + groups.map(g => '<div class="bs-catalog-row bs-tar-group-item" data-group="' + g.id + '" style="--tar-color:' + g.color + '">' +
           '<span>' + esc(g.name) + '</span><button type="button" data-a="group-edit" aria-label="Редактировать группу ' + esc(g.name) + '">✎</button>' +
           '<button type="button" data-a="group-delete" aria-label="Удалить группу ' + esc(g.name) + '">×</button></div>').join('') +
-        '</div><div class="bs-catalog-tools"><button class="bs-catalog-secondary" type="button" data-a="cancel">К тарифам</button></div>');
+        '</div><div class="bs-catalog-tools"><button class="bs-catalog-secondary" type="button" data-a="cancel">← Назад</button></div>');
       body.querySelector('[data-a="group-add"]').focus();
     };
     const showGroupEditor = id => {
+      const fromList = editing === null;
       const group = groups.find(g => g.id === id);
       groupView('<form class="bs-catalog-form"><b>' + (group ? 'Редактирование группы' : 'Новая группа') + '</b>' +
         '<div class="bs-tar-group-fields"><label>Название<input name="name" required maxlength="60"></label><label>Цвет<input name="color" type="color"></label></div>' +
-        '<div class="bs-catalog-actions"><button type="button" data-a="groups">Отмена</button><button class="bs-catalog-main" type="submit">Сохранить</button></div></form>');
+        '<div class="bs-catalog-actions"><button type="button" data-a="' + (fromList ? 'cancel' : 'groups') + '">Отмена</button><button class="bs-catalog-main" type="submit">Сохранить</button></div></form>');
       const form = body.querySelector('form'), { name, color } = form.elements;
       name.value = group?.name || '';
       color.value = group?.color || '#427deb';
@@ -1817,19 +1831,23 @@
           return name.reportValidity();
         }
         const next = { id: id || crypto.randomUUID(), name: title, color: color.value };
-        if (saveGroups(group ? groups.map(g => g.id === id ? next : g) : [...groups, next])) showGroups();
+        if (saveGroups(group ? groups.map(g => g.id === id ? next : g) : [...groups, next])) {
+          if (fromList) showList(); else showGroups();
+        }
       });
       name.focus();
     };
     const showEditor = index => {
+      showSettings();
       editing = index;
       const x = list[index] || {};
       wrap.querySelectorAll('.bs-tar-foot button').forEach(b => { b.hidden = true; });
-      body.innerHTML = '<form class="bs-catalog-form"><b>' + (index < 0 ? (isTariff ? 'Новый тариф' : 'Новая фраза') : 'Редактирование') + '</b>' +
+      body.innerHTML = '<form class="bs-catalog-form"><b>' + (index < 0 ? (isTariff ? 'Новый тариф' : 'Новая фраза') : isTariff ? 'Редактирование тарифа' : 'Редактирование') + '</b>' +
         '<label>' + (isTariff ? 'Сокращение' : 'Ключ фразы') + '<input name="k" required placeholder="' + (isTariff ? 'мат мес сам' : 'мат отзывы') + '"></label>' +
         (isTariff ? '<label>Название в отчёте<input name="n" placeholder="Соберётся по сокращению"></label>' +
           '<div class="bs-catalog-fields"><label>Группа<select name="group"><option value="auto">Автоматически по предмету</option>' + groupOptions() + '</select></label>' +
-          '<label>Период в каталоге<select name="period"><option value="">Автоматически</option>' + periodOptions + '</select></label></div>' +
+          '<label>Подгруппа по периоду<select name="period"><option value="">Автоматически</option>' + periodOptions + '</select></label></div>' +
+          '<small class="bs-tar-period-help">В автоопределении используются сокращение и название. Здесь можно выбрать подгруппу вручную.</small>' +
           '<label>Ссылка на оплату<input name="u" type="url" placeholder="https://…"></label>' +
           '<div class="bs-catalog-fields"><label>Цена, ₽<input name="p" inputmode="decimal"></label>' +
           '<label>Тип продукта<select name="productKind">' + productOptions + '</select></label>' +
@@ -1861,6 +1879,10 @@
       if (isTariff) {
         const preview = () => {
           const t = draft();
+          const period = tariffPeriod({ ...t, period: null });
+          const groupId = tariffGroup({ ...t, group: null }, groups);
+          form.elements.period.options[0].textContent = 'Авто · ' + TAR_PERIODS.find(p => p.id === period).name;
+          form.elements.group.options[0].textContent = 'Авто · ' + (groups.find(g => g.id === groupId)?.name || NO_TAR_GROUP.name);
           const invalid = Number.isNaN(t.countUnits);
           form.elements.countUnits.setCustomValidity(invalid ? 'Введи число от 0, например 0,5 или 3.' : '');
           form.elements.countSale.disabled = t.countUnits != null && !invalid;
@@ -1901,10 +1923,51 @@
         status('Загружено');
       } catch (e) { status(e instanceof SyntaxError ? 'Не удалось прочитать JSON.' : e.message, true); }
     });
+    const editCell = (button, index) => {
+      const key = button.dataset.field, item = list[index];
+      const input = document.createElement('input');
+      input.className = 'bs-tar-inline';
+      input.setAttribute('aria-label', cellLabels[key]);
+      input.value = key === 'countUnits' && item[key] != null ? countUnitsText(item[key]) : item[key] ?? '';
+      if (key === 'p' || key === 'countUnits') input.inputMode = 'decimal';
+      if (key === 'countUnits' || key === 'n') input.placeholder = 'Авто';
+      button.replaceWith(input);
+      input.focus();
+      input.select();
+      const cancel = () => {
+        input.removeEventListener('blur', cancel);
+        if (input.isConnected) input.replaceWith(button);
+      };
+      input.addEventListener('blur', cancel, { once: true });
+      input.addEventListener('keydown', ev => {
+        if (ev.isComposing || !['Enter', 'Escape'].includes(ev.key)) return;
+        ev.preventDefault();
+        ev.stopPropagation();
+        if (ev.key === 'Escape') { cancel(); button.focus(); return; }
+        const value = catalogItem('tar', { ...item, [key]: input.value })[key];
+        const candidate = { ...item, [key]: value };
+        const duplicate = key === 'k' && list.some((x, i) => i !== index && snipKey(x.k) === snipKey(value));
+        if (duplicate || !tariffValid({ k: candidate.k, [key]: value })) {
+          input.setCustomValidity(duplicate ? 'Такое сокращение уже есть.' : 'Проверь значение в ячейке.');
+          input.reportValidity();
+          return;
+        }
+        const next = list.slice();
+        next[index] = candidate;
+        if (!store(next)) return;
+        input.removeEventListener('blur', cancel);
+        showTable(false);
+        (body.querySelector('[data-i="' + index + '"] [data-field="' + key + '"]') || body.querySelector('.bs-tar-search')).focus({ preventScroll: true });
+        status('Сохранено');
+      });
+      input.addEventListener('input', () => input.setCustomValidity(''));
+    };
     wrap.addEventListener('click', ev => {
       if (ev.target === wrap) return closeTariffs();
-      const a = ev.target.closest('[data-a]')?.dataset.a;
-      const i = Number(ev.target.closest('[data-i]')?.dataset.i);
+      const action = ev.target.closest('[data-a]') || ev.target.closest('td')?.querySelector('[data-a=cell]');
+      const row = ev.target.closest('[data-i]');
+      const a = action?.dataset.a || (composer && row ? 'insert' : '');
+      const i = Number(row?.dataset.i);
       const group = ev.target.closest('[data-group]')?.dataset.group;
       if (a === 'close') closeTariffs();
       else if (a === 'export') catalogExport(kind, list, isTariff ? groups : undefined);
@@ -1927,6 +1990,7 @@
         field.dispatchEvent(new Event('input', { bubbles: true }));
       }
       else if (a === 'import') file.click();
+      else if (a === 'cell') editCell(action, i);
       else if (a === 'add' || a === 'edit') { status(''); showEditor(a === 'add' ? -1 : i); }
       else if (a === 'cancel') { showList(); status(''); }
       else if (a === 'delete' && confirm('Удалить «' + list[i].k + '»?') && store(list.filter((_, n) => n !== i))) { showList(); status('Удалено'); }
@@ -2039,6 +2103,10 @@
       '.bs-catalog-name span,.bs-catalog-empty,.bs-catalog-preview{color:var(--bs-muted,#888);font-size:12px;margin-top:2px}' +
       '.bs-tar-table-wrap #bsTar{display:flex;flex-direction:column;width:calc(100vw - 24px);max-width:none;height:calc(100dvh - 24px);padding:12px 14px;border-radius:12px;font-family:inherit}' +
       '.bs-tar-table-wrap .bs-rep-head,.bs-tar-table-wrap .bs-catalog-tools,.bs-tar-table-wrap .bs-tar-foot{flex:none}' +
+      '.bs-tar-settings #bsTar{width:min(700px,calc(100vw - 24px));height:auto;max-height:calc(100dvh - 24px);padding:16px 18px}' +
+      '.bs-tar-settings #bsTar .bs-catalog-form{align-content:start;gap:12px;padding:4px 2px}.bs-tar-settings .bs-catalog-form>label,.bs-tar-settings .bs-catalog-fields>label,.bs-tar-group-fields label{align-content:start}' +
+      '.bs-tar-settings .bs-catalog-form input,.bs-tar-settings .bs-catalog-form select{height:36px}.bs-tar-period-help,.bs-tar-table-help{font-size:12px;color:var(--bs-muted,#636e7b)}' +
+      '.bs-tar-period-help{margin-top:-6px}.bs-tar-table-help{flex:none;margin:8px 0 0}' +
       '.bs-tar-table-wrap .bs-catalog-body{display:flex;flex-direction:column;min-height:0;flex:1}' +
       '.bs-tar-table-wrap .bs-tbody{max-height:none;min-height:0;overflow:auto;overscroll-behavior:contain}.bs-tar-table-wrap .bs-tbody:has(.bs-tar-table){flex:1}.bs-tar-picker .bs-tar-foot{display:none}' +
       '.bs-tar-table-wrap .bs-catalog-form{align-self:center;width:min(100%,720px);box-sizing:border-box}' +
@@ -2052,7 +2120,7 @@
       '.bs-tar-table thead th{position:sticky;top:0;z-index:2;background:var(--bs-hover,#f3f5f8);color:var(--bs-muted,#636e7b);font-size:12px;font-weight:600;text-align:left;white-space:nowrap}' +
       '.bs-tar-table th,.bs-tar-table td{padding:5px 9px;border-bottom:1px solid var(--bs-border,#D9E0E7);border-right:1px solid var(--bs-border,#D9E0E7)}' +
       '.bs-tar-table tr>:last-child{border-right:0}.bs-tar-table .bs-tar-handle{width:27px;padding-inline:3px;border-right:0}' +
-      '.bs-tar-period-head{width:82px}.bs-tar-price{width:78px}.bs-tar-units{width:70px}.bs-tar-actions-head{width:63px}.bs-tar-picker .bs-tar-actions-head{width:79px}' +
+      '.bs-tar-period-head{width:82px}.bs-tar-price{width:78px}.bs-tar-units{width:70px}.bs-tar-actions-head{width:63px}' +
       '.bs-tar-table thead .bs-tar-tag{width:17%}.bs-tar-table thead .bs-tar-url{width:21%}' +
       '.bs-tar-group-row th,.bs-tar-period{background:color-mix(in srgb,var(--tar-color) 12%,var(--bs-panel,#fff));border-left:4px solid var(--tar-color);text-align:left}' +
       '.bs-tar-table .bs-tar-group-row th{padding-block:2px;font-size:14px}.bs-tar-table .bs-tar-period{vertical-align:top;padding-top:7px;font-size:12px}' +
@@ -2062,11 +2130,15 @@
       '.bs-tar-table button:not(.bs-catalog-secondary){border:0;background:none;color:var(--bs-muted,#888);border-radius:5px;padding:2px 4px;min-height:24px}' +
       '.bs-tar-table button:hover,.bs-tar-table button:focus-visible,#bsTar .bs-catalog-secondary:hover{background:var(--bs-hover,#f5f7fa)}' +
       '.bs-tar-table button[data-a="delete"]:hover{color:#e04848}.bs-tar-row-actions{display:flex;align-items:center;justify-content:flex-end;gap:4px}' +
-      '#bsTar .bs-tar-table button.bs-tar-name{display:block;width:100%;padding:0;text-align:left;color:var(--bs-text,#222);overflow-wrap:anywhere}' +
+      '#bsTar .bs-tar-table button.bs-tar-name,#bsTar .bs-tar-table .bs-tar-cell{display:block;width:100%;padding:0;text-align:inherit;line-height:1.3;color:inherit;overflow-wrap:anywhere;border-radius:3px}' +
+      '.bs-tar-table td:has(.bs-tar-cell),#bsTar .bs-tar-table .bs-tar-cell{cursor:text}#bsTar .bs-tar-table .bs-tar-cell:hover{box-shadow:0 0 0 1px var(--bs-border,#D9E0E7)}' +
+      '.bs-tar-picker .bs-catalog-tariff{cursor:pointer}.bs-tar-picker .bs-tar-table .bs-tar-period{font-weight:600;vertical-align:middle;padding-block:5px}' +
+      '.bs-tar-picker .bs-catalog-tariff:hover td,.bs-tar-picker .bs-catalog-tariff:focus-within td{background:color-mix(in srgb,var(--bs-accent,#2878e6) 11%,var(--bs-panel,#fff))}' +
+      '.bs-tar-inline{width:100%;height:24px;box-sizing:border-box;padding:1px 3px;border:1px solid var(--bs-accent,#2878e6);border-radius:3px;background:var(--bs-panel,#fff);color:var(--bs-text,#222);font:inherit;text-align:inherit}' +
       '.bs-tar-table .bs-tar-num{text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums}' +
       '.bs-tar-tag,.bs-tar-url{color:var(--bs-muted,#636e7b);font-size:12px;overflow-wrap:anywhere}' +
       '.bs-tar-table .bs-tar-empty-group{color:var(--bs-muted,#636e7b)}.bs-tar-group-fields{display:grid;grid-template-columns:minmax(0,1fr) 70px;gap:12px}' +
-      '@media(max-width:600px){.bs-tar-table-wrap #bsTar{width:100vw;height:100dvh;padding-inline:8px;border-radius:0}.bs-tar-search{max-width:none}}' +
+      '@media(max-width:600px){.bs-tar-table-wrap:not(.bs-tar-settings) #bsTar{width:100vw;height:100dvh;padding-inline:8px;border-radius:0}.bs-tar-search{max-width:none}}' +
       '.bs-catalog-form input[type=color]{height:34px;padding:3px;cursor:pointer}' +
       '#bsTar .bs-tar-grip{display:grid;place-items:center;cursor:grab}.bs-tar-grip:active{cursor:grabbing}.bs-tar-grip svg{pointer-events:none}' +
       '.bs-tar-table .bs-drop-before>*,.bs-tar-table .bs-drop-after>*,.bs-tar-table .bs-tar-period.bs-drop-after{box-shadow:inset 0 2px var(--bs-accent,#3b82f6)}' +
@@ -2077,6 +2149,7 @@
       '.bs-catalog-form label{display:grid;gap:4px;min-width:0;color:var(--bs-muted,#888)}' +
       '.bs-catalog-fields{display:grid;grid-template-columns:repeat(auto-fit,minmax(145px,1fr));gap:10px}' +
       '.bs-catalog-form input,.bs-catalog-form select,.bs-catalog-form textarea{width:100%;min-width:0;box-sizing:border-box;padding:7px 9px;border:1px solid var(--bs-border,#D9E0E7);border-radius:7px;background:var(--bs-panel,#fff);color:var(--bs-text,#222);font:inherit}' +
+      '#bsTarWrap.bs-tar-table-wrap select{appearance:none;padding-right:32px;background-image:url("data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 16 16%27%3E%3Cpath d=%27m4 6 4 4 4-4%27 fill=%27none%27 stroke=%27%23778392%27 stroke-width=%271.6%27 stroke-linecap=%27round%27 stroke-linejoin=%27round%27/%3E%3C/svg%3E");background-position:right 10px center;background-size:15px;background-repeat:no-repeat}' +
       '.bs-catalog-actions{justify-content:flex-end;margin:0}.bs-tar-foot{display:flex;align-items:center;gap:8px;margin-top:12px}' +
       '.bs-tar-st{margin-left:auto;font-size:12px;color:#1f9d55}.bs-tar-st.bs-warn{color:#e04848}' +
       '.bs-tar-foot button,.bs-catalog-actions button{padding:6px 10px;border:1px solid var(--bs-border,#D9E0E7);border-radius:7px;background:none;color:var(--bs-text,#222)}' +
