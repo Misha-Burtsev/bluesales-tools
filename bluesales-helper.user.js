@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         BlueSales – помощник
 // @namespace    bluesales-sounds
-// @version      1.63.6
+// @version      1.63.7
 // @description  Звуки, избранные смайлики и поиск по ним, переключатель темы, таймер «клиент ждёт», черновики по чатам, поиск по быстрым фразам, предпросмотр чата без прочтения в мессенджере BlueSales.
 // @match        https://bluesales.ru/*
 // @run-at       document-start
@@ -1435,6 +1435,9 @@
   // ---------- Тарифы: {мат кур год} в поле ввода превращается в ссылку ----------
   // Ссылки хранятся только в этом браузере (localStorage bsTariffs), в репозиторий не попадают.
   // Строка тарифа: «слова | ссылка | цена». Слова и сокращение сводятся к одним меткам:
+  // Явный выбор важнее названия. «мес» — обычный месячный тариф.
+  const countsByName = name => /доплат/i.test(name) || !/(?:^|[^а-яё])брон[а-яё]*|высш[а-яё]*(?:\s+мат[а-яё]*)?(?=$|[^а-яё])/i.test(name);
+  const tariffCounts = t => t.countSale ?? countsByName([t.k, t.n].join(' '));
   const TAR_KEY = 'bsTariffs';
   const TAR_WORDS = [['мат', ['мат', 'проф']], ['баз', ['баз']], ['рус', ['рус']], ['комбо', ['комб']],
     ['бронь', ['брон', 'мес', 'сен']], ['год', ['год']], ['кур', ['кур']], ['сам', ['сам', 'бк']]];
@@ -1519,7 +1522,7 @@
     if (j && j.app === 'bluesales-helper' && j.data) { const g = k => { try { return JSON.parse(j.data[k] || '[]'); } catch (e) { return []; } }; j = { app: 'bluesales-tariffs', tar: g(TAR_KEY), snip: g(SNIP_KEY) }; }
     if (!j || j.app !== 'bluesales-tariffs') { alert('Это не файл тарифов помощника.'); return false; }
     const str = v => typeof v === 'string' ? v.trim() : v == null ? '' : String(v).trim();
-    const inTar = (Array.isArray(j.tar) ? j.tar : []).map(x => ({ k: str(x && x.k), u: str(x && x.u), p: str(x && x.p).replace(/\s/g, ''), n: str(x && x.n) })).filter(x => x.k && /^https?:\/\/\S+$/.test(x.u));
+    const inTar = (Array.isArray(j.tar) ? j.tar : []).map(x => ({ k: str(x && x.k), u: str(x && x.u), p: str(x && x.p).replace(/\s/g, ''), n: str(x && x.n), countSale: typeof x?.countSale === 'boolean' ? x.countSale : undefined })).filter(x => x.k && /^https?:\/\/\S+$/.test(x.u));
     const inSnip = (Array.isArray(j.snip) ? j.snip : []).map(x => ({ k: str(x && x.k), v: str(x && x.v) })).filter(x => x.k && x.v);
     if (!inTar.length && !inSnip.length) { alert('В файле нет ни одного тарифа или фразы.'); return false; }
     let added = 0, changed = 0;
@@ -1527,6 +1530,7 @@
       const list = jget(key, []);
       items.forEach(x => {
         const i = list.findIndex(y => same(y.k) === same(x.k));
+        if (key === TAR_KEY && x.countSale === undefined && typeof list[i]?.countSale === 'boolean') x.countSale = list[i].countSale;
         if (i < 0) { list.push(x); added++; } else if (JSON.stringify(list[i]) !== JSON.stringify(x)) { list[i] = x; changed++; }
       });
       return list;
@@ -1538,7 +1542,7 @@
     tarHint('✓ Загружено: новых ' + added + ', заменено ' + changed, true);
     return true;
   }
-  function closeTariffs() { const o = document.getElementById('bsTarWrap'); if (o) o.remove(); }
+  function closeTariffs() { const o = document.getElementById('bsTarWrap'); if (o) { o.flush(); o.remove(); } }
   // редактор – табличка; сохраняется сам при каждом изменении
   function openTariffs() {
     if (document.getElementById('bsTarWrap')) return closeTariffs();
@@ -1549,7 +1553,7 @@
       '<div class="bs-rep-range bs-tar-tabs"><span data-tab="tar" class="bs-on">Тарифы</span><span data-tab="snip">Свои фразы</span></div>' +
       '<div class="bs-tar-pane" data-pane="tar"><div class="bs-tar-help">В сообщении пиши <code>{мат мес сам}</code> – подставится ссылка. ' +
       'Слова: мат / баз / рус / комбо · мес / год · кур / сам, порядок любой.</div>' +
-      '<div class="bs-tr bs-th"><span>Сокращение</span><span>Ссылка</span><span>Цена, ₽</span><span>Название в отчёте</span><span></span></div>' +
+      '<div class="bs-tr bs-th"><span>Сокращение</span><span>Ссылка</span><span>Цена, ₽</span><span>Название в отчёте</span><span title="Учитывать в счётчике продаж">В счётчик</span><span></span><span></span></div>' +
       '<div class="bs-tbody" data-list="tar"></div><button class="bs-tar-add" data-add="tar">+ Добавить тариф</button></div>' +
       '<div class="bs-tar-pane" data-pane="snip" hidden><div class="bs-tar-help">В сообщении пиши <code>{мат отзывы}</code> – подставится текст. Слова ключа – в любом порядке.</div>' +
       '<div class="bs-tr bs-sr bs-th"><span>Ключ</span><span>Текст или ссылка</span><span></span></div>' +
@@ -1566,9 +1570,14 @@
       const r = document.createElement('div');
       r.className = kind === 'tar' ? 'bs-tr' : 'bs-tr bs-sr';
       r.innerHTML = kind === 'tar'
-        ? '<input data-f="k" placeholder="мат мес сам"><input data-f="u" placeholder="https://…"><input data-f="p" placeholder="0" inputmode="numeric"><input data-f="n" placeholder="соберётся само"><i title="Удалить">×</i>'
+        ? '<input data-f="k" placeholder="мат мес сам"><input data-f="u" placeholder="https://…"><input data-f="p" placeholder="0" inputmode="numeric"><input data-f="n" placeholder="соберётся само"><input class="bs-tar-count" type="checkbox" aria-label="Учитывать тариф в счётчике продаж" title="Учитывать в счётчике продаж"><div class="bs-tar-order"><button type="button" data-move="-1" aria-label="Переместить тариф вверх">↑</button><button type="button" data-move="1" aria-label="Переместить тариф вниз">↓</button></div><i title="Удалить">×</i>'
         : '<input data-f="k" placeholder="мат отзывы"><textarea data-f="v" rows="1" placeholder="Текст, можно в несколько строк"></textarea><i title="Удалить">×</i>';
       r.querySelectorAll('[data-f]').forEach(e => { e.value = (x && x[e.dataset.f]) || ''; e.spellcheck = false; });
+      if (kind === 'tar') {
+        const count = r.querySelector('.bs-tar-count');
+        count.checked = tariffCounts(x || {});
+        if (typeof x?.countSale === 'boolean') count.dataset.manual = '1';
+      }
       lists[kind].appendChild(r);
       return r;
     };
@@ -1582,30 +1591,53 @@
     };
     let tm;
     const save = () => {
+      clearTimeout(tm);
+      tm = null;
       if (!wrap.isConnected) return;
-      const tar = [...lists.tar.children].filter(check).map(r => ({ k: val(r, 'k'), u: val(r, 'u'), p: val(r, 'p').replace(/\s/g, ''), n: val(r, 'n') }));
+      const tar = [...lists.tar.children].filter(check).map(r => ({ k: val(r, 'k'), u: val(r, 'u'), p: val(r, 'p').replace(/\s/g, ''), n: val(r, 'n'), countSale: r.querySelector('.bs-tar-count[data-manual]')?.checked }));
       const sn = [...lists.snip.children].filter(check).map(r => ({ k: val(r, 'k'), v: val(r, 'v') }));
       jset(TAR_KEY, tar); jset(SNIP_KEY, sn);
       const bad = wrap.querySelectorAll('.bs-bad').length;
       st.className = 'bs-tar-st' + (bad ? ' bs-warn' : '');
       st.textContent = bad ? 'Не сохранено строк: ' + bad + ' – заполни сокращение и ссылку' : '✓ Сохранено';
     };
+    const orderButtons = () => {
+      for (const r of lists.tar.children) {
+        r.querySelector('[data-move="-1"]').disabled = !r.previousElementSibling;
+        r.querySelector('[data-move="1"]').disabled = !r.nextElementSibling;
+      }
+    };
+    wrap.flush = () => { if (tm) save(); };
     jget(TAR_KEY, []).forEach(t => row('tar', t));
     jget(SNIP_KEY, []).forEach(t => row('snip', t));
     const file = wrap.querySelector('input[type=file]');
     file.addEventListener('change', () => { clearTimeout(tm); const f = file.files[0]; file.value = ''; if (f) f.text().then(t => { if (tarImport(t)) { closeTariffs(); openTariffs(); } }); });
     if (!lists.tar.children.length) row('tar');
+    orderButtons();
     if (!lists.snip.children.length) row('snip');
     requestAnimationFrame(() => wrap.querySelectorAll('textarea').forEach(grow));
     wrap.addEventListener('input', ev => {
       if (ev.target === file) return;
       if (ev.target.matches('textarea')) grow(ev.target);
       const r = ev.target.closest('.bs-tr');
+      if (ev.target.matches('.bs-tar-count')) ev.target.dataset.manual = '1';
+      const auto = r?.querySelector('.bs-tar-count:not([data-manual])');
+      if (auto) auto.checked = tariffCounts({ k: val(r, 'k'), n: val(r, 'n') });
       if (r && r.classList.contains('bs-bad')) check(r);
       clearTimeout(tm); tm = setTimeout(save, 400);
     });
     wrap.addEventListener('click', ev => {
       const t = ev.target, tab = t.dataset.tab, add = t.dataset.add;
+      if (t.dataset.move) {
+        const r = t.closest('.bs-tr'), up = +t.dataset.move < 0;
+        const neighbor = up ? r.previousElementSibling : r.nextElementSibling;
+        if (!neighbor) return;
+        if (up) neighbor.before(r); else neighbor.after(r);
+        orderButtons();
+        (t.disabled ? r.querySelector('button:not(:disabled)') : t)?.focus();
+        r.scrollIntoView({ block: 'nearest' });
+        return save();
+      }
       if (t.dataset.x) { clearTimeout(tm); save(); return t.dataset.x === 'out' ? tarExport() : file.click(); }
       if (t.matches('.bs-rep-head i')) closeTariffs();
       else if (tab) {
@@ -1614,12 +1646,13 @@
         wrap.querySelectorAll('textarea').forEach(grow);
       } else if (add) {
         const r = row(add);
+        if (add === 'tar') orderButtons();
         r.querySelector('[data-f]').focus();
         lists[add].scrollTop = lists[add].scrollHeight;
       } else if (t.matches('.bs-tr:not(.bs-th) > i')) {
         const r = t.closest('.bs-tr');
         if ([...r.querySelectorAll('[data-f]')].some(e => e.value.trim()) && !confirm('Удалить «' + (val(r, 'k') || 'строку') + '»?')) return;
-        r.remove(); save();
+        r.remove(); orderButtons(); save();
       }
     });
     wrap.addEventListener('mousedown', ev => { if (ev.target === wrap) closeTariffs(); });
@@ -1635,7 +1668,11 @@
       'background:var(--bs-panel,#fff);color:var(--bs-text,#222);border:1px solid var(--bs-border,#D9E0E7);box-shadow:0 12px 40px rgba(0,0,0,.25)}' +
       '.bs-tar-help{font-size:12px;line-height:1.5;color:var(--bs-muted,#888);margin-bottom:8px}' +
       '.bs-tar-help code{padding:0 4px;border-radius:4px;background:var(--bs-hover,#f3f5f8);color:var(--bs-text,#222)}' +
-      '.bs-tr{display:grid;grid-template-columns:120px minmax(0,1fr) 76px 170px 24px;gap:6px;align-items:start;margin-bottom:6px}' +
+      '.bs-tr{display:grid;grid-template-columns:minmax(80px,110px) minmax(100px,1fr) 65px minmax(110px,170px) 55px 44px 24px;gap:6px;align-items:start;margin-bottom:6px}' +
+      '[data-pane="tar"] .bs-tr{min-width:520px}[data-pane="tar"]{overflow-x:auto}.bs-th{padding-right:2px}' +
+      '#bsTar .bs-tar-count{width:16px;height:16px;margin:auto;accent-color:var(--bs-accent,#3b82f6);cursor:pointer}' +
+      '.bs-tar-order{display:flex;align-items:center;justify-content:center;height:30px}.bs-tar-order button{padding:0;width:22px;height:26px;border:0;border-radius:5px;background:none;color:var(--bs-muted,#888);cursor:pointer}' +
+      '.bs-tar-order button:hover:not(:disabled){background:var(--bs-hover,#f5f7fa);color:var(--bs-text,#222)}.bs-tar-order button:disabled{opacity:.3;cursor:default}' +
       '.bs-tr.bs-sr{grid-template-columns:150px minmax(0,1fr) 24px}' +
       '.bs-th{margin-bottom:4px;font-size:11.5px;color:var(--bs-muted,#888)}.bs-th span{padding-left:2px}' +
       '.bs-tbody{max-height:min(420px,calc(100vh - 300px));overflow:auto;padding-right:2px}' +
@@ -1683,7 +1720,7 @@
   const curMine = () => { const m = jget(MINE_KEY, {}); return m.d === ddmm(new Date()) ? !!m.v : null; };
   const repHas = r => ['bought', 'sum', 'links', 'leads'].some(k => +r[k]);
   // в архив – только то, что нужно для статистики, без лишних полей
-  const histSale = x => ({ id: x.id, dlg: x.dlg, name: x.name, price: x.price, disc: x.disc, mops: x.mops, share: x.share, cnt: x.cnt, fio: x.fio, who: x.who, email: x.email, pay: x.pay, prem: x.prem, premM: x.premM, sh: x.sh, shT: x.shT, shAlso: x.shAlso });
+  const histSale = x => ({ id: x.id, dlg: x.dlg, name: x.name, price: x.price, disc: x.disc, mops: x.mops, share: x.share, cnt: x.cnt, countSale: x.countSale, fio: x.fio, who: x.who, email: x.email, pay: x.pay, prem: x.prem, premM: x.premM, sh: x.sh, shT: x.shT, shAlso: x.shAlso });
   const histRep = r => { const o = {}; ['leads', 'blocks', 'chats', 'links', 'bought', 'sum', 'rem'].forEach(k => { if (r[k] != null && r[k] !== '') o[k] = +r[k] || 0; }); return o; };
   // true – если запись получилась (если место в браузере кончилось – выкидываем самые старые смены)
   function histPush(e) {
@@ -1767,6 +1804,8 @@
   const saleMine = x => !meSet() || !x.mops.length || x.mops.includes(meName());
   // доля, которая идёт в отчёт: продажа не на меня (cnt === false) хранится в списке, но не считается
   const saleShare = s => s && s.cnt !== false ? s.share : 0;
+  const saleCount = s => s?.countSale === false ? 0 : saleShare(s);
+  const saleCountField = '<label class="bs-count-sale"><input type="checkbox" data-k="countSale"> <span>Учитывать в «Продано»</span></label>';
   // скидка: число – в рублях, «10%» – процент от цены; итог = цена − скидка, от итога считается отчёт
   function saleDisc(s) {
     const p = +s.price || 0, d = String(s.disc || '').replace(',', '.').trim();
@@ -1811,6 +1850,7 @@
       quote: '',
       who: ((document.querySelector('.dialogs_list_item.active .dialogs_list_person_name') || {}).textContent || '').trim(),
     };
+    let countManual = !!old;
     const mopChoices = saleMopChoices(x.mops);
     if (!old) x.share = shareFor(x.mops.length);
     // новую продажу можно отнести к прошлому дню – тогда она уйдёт в смену этого дня в истории, а не в текущую
@@ -1836,7 +1876,7 @@
       '<div class="bs-sale-cols"><div class="bs-sale-form">' +
       sec('Покупка', row('<label class="bs-sf-w2"><span>Тариф</span><select data-k="tar"><option value="">– выбери –</option>' + tars.map((t, i) => '<option value="' + i + '">' + esc(t.k) + (t.p ? ' · ' + rub(t.p) : '') + '</option>').join('') + '<option value="own">другой (ввести вручную)</option></select></label>',
         old ? '' : '<label><span>Дата продажи</span><input data-k="day" type="date" value="' + isoOf(dmyDate(curD)) + '" max="' + isoOf(new Date()) + '"></label>') +
-        field('name', 'Название в отчёте', 'Годовой курс ЕГЭ | …') + row(field('price', 'Цена, ₽', '0'), field('disc', 'Скидка', '₽ или 10%'))) +
+        field('name', 'Название в отчёте', 'Годовой курс ЕГЭ | …') + row(field('price', 'Цена, ₽', '0'), field('disc', 'Скидка', '₽ или 10%')) + saleCountField) +
       sec('Участники продажи', '<div class="bs-sf-team"><label><span>МОП</span>' + saleMopChips(mopChoices) + '</label>' +
         '<label class="bs-sale-share"><span>Доля продажи</span><div class="bs-chips" data-g="share">' + SHARES.map(([v, t]) => '<em data-v="' + v + '">' + t + '</em>').join('') + '</div></label></div>') +
       sec('Оплата и премия', payChips(), 'bs-sf-pay') +
@@ -1848,20 +1888,26 @@
     const box = wrap.querySelector('#bsSale'), prev = box.querySelector('.bs-sale-prev textarea'), note = box.querySelector('.bs-sale-note');
     const inp = k => box.querySelector('[data-k="' + k + '"]');
     ['name', 'price', 'disc', 'email', 'fio', 'nick', 'src', 'quote'].forEach(k => { inp(k).value = x[k] == null ? '' : x[k]; });
-    inp('tar').value = x.tar;
+    if (old) {
+      const i = x.tar === 'own' ? -1 : tars.findIndex(t => x.tarKey != null ? t.k === x.tarKey : tarName(t) === x.name && +t.p === +x.price);
+      if (i >= 0) x.tarKey = tars[i].k;
+      inp('tar').value = i >= 0 ? String(i) : 'own';
+    }
     const paint = () => {
       box.querySelectorAll('[data-g="mops"] em').forEach(e => e.classList.toggle('bs-on', x.mops.includes(e.dataset.v)));
       box.querySelectorAll('[data-g="share"] em').forEach(e => e.classList.toggle('bs-on', +e.dataset.v === x.share));
       prev.value = saleText(x);
       prev.style.height = 'auto'; prev.style.height = prev.scrollHeight + 2 + 'px';
+      inp('countSale').checked = x.countSale !== false;
       const mine = saleMine(x);
+      inp('countSale').disabled = !mine;
       box.querySelector('.bs-sale-share').hidden = !mine;
       box.querySelector('.bs-sf-pay').hidden = !mine;
       payPaint(box, x, mine);
       premPaint(box, x, old, ymOf(day), mine);
       if (!mine) return void (note.textContent = 'Продажа не на тебя (' + meName() + ') – будет в списке продаж, чтобы дописать данные, но в «Продано» и сумму не пойдёт.');
       const part = Math.round(saleTotal(x) * shareX(x.share));
-      note.textContent = (meSet() ? '' : 'Не выбрано, кто ты («Продажи за смену» → «Я: …») – считаю продажу твоей. ') + (past() ? 'В смену ' + day.slice(0, 5) + ' в истории' : 'В отчёт смены') + ': продано +' + String(x.share).replace('.', ',') + ', сумма +' + rub(part) + ' ₽' + (saleDone(x) ? '' : ' · почту и имя можно дописать потом');
+      note.textContent = (meSet() ? '' : 'Не выбрано, кто ты («Продажи за смену» → «Я: …») – считаю продажу твоей. ') + (past() ? 'В смену ' + day.slice(0, 5) + ' в истории' : 'В отчёт смены') + ': продано +' + r2s(x.countSale === false ? 0 : x.share) + ', сумма +' + rub(part) + ' ₽' + (saleDone(x) ? '' : ' · почту и имя можно дописать потом');
     };
     box.addEventListener('input', ev => {
       const k = ev.target.dataset.k;
@@ -1872,14 +1918,25 @@
         box.querySelector('[data-a="copy"]').textContent = past() ? 'Добавить в ' + day.slice(0, 5) + ' и скопировать' : 'Сохранить и скопировать';
         return paint();
       }
-      x[k] = ev.target.value;
+      if (k === 'countSale') {
+        countManual = true;
+        x.countSale = ev.target.checked;
+      } else {
+        x[k] = ev.target.value;
+        if (k === 'name' && !countManual) x.countSale = countsByName(x.name);
+      }
       paint();
     });
     inp('tar').addEventListener('change', ev => {
-      x.tar = ev.target.value;
-      const t = tars[+x.tar];
-      if (t && x.tar !== 'own') { x.name = tarName(t); x.price = t.p; inp('name').value = x.name; inp('price').value = x.price; }
-      else if (x.tar === 'own') inp('name').focus();
+      const v = ev.target.value, t = v === '' ? null : tars[+v];
+      delete x.tar;
+      x.tarKey = t?.k;
+      countManual = !!t;
+      if (t) {
+        x.name = tarName(t); x.price = t.p;
+        inp('name').value = x.name; inp('price').value = x.price;
+      } else if (v === 'own') inp('name').focus();
+      x.countSale = t ? tariffCounts(t) : countsByName(x.name);
       paint();
     });
     const save = () => {
@@ -1896,7 +1953,7 @@
       const all = salesGet(), i = all.findIndex(s => s.id === x.id), was = i >= 0 ? all[i] : null;
       x.cnt = saleMine(x);
       premSave(x, was, ymOf(day));
-      const dShare = r2(saleShare(x) - saleShare(was));
+      const dShare = r2(saleCount(x) - saleCount(was));
       if (dShare) soldAdd(dShare);
       sumAdd(salePart(x) - salePart(was));
       if (i >= 0) all[i] = x; else all.push(x);
@@ -1936,7 +1993,7 @@
   // список продаж за сегодня – клик открывает продажу, чтобы дописать данные
   function saleDel(id) {
     const all = salesGet(), was = all.find(s => s.id === id);
-    if (was) { if (saleShare(was)) soldAdd(-saleShare(was)); sumAdd(-salePart(was)); salesSet(all.filter(s => s.id !== id)); }
+    if (was) { if (saleCount(was)) soldAdd(-saleCount(was)); sumAdd(-salePart(was)); salesSet(all.filter(s => s.id !== id)); }
   }
   // новая смена: обнуляем отчёт (продано, сумма, ссылки, правки текста) и список продаж
   function newShift() {
@@ -2093,7 +2150,7 @@
       if (!e) { e = { d, end: dmyDate(d).getTime() + 86399000, rep: {}, sales: [] }; h.push(e); }
       xs.forEach(x => {
         e.sales.push(histSale(x));
-        e.rep.bought = Math.round(((+e.rep.bought || 0) + saleShare(x)) * 100) / 100;
+        e.rep.bought = Math.round(((+e.rep.bought || 0) + saleCount(x)) * 100) / 100;
         e.rep.sum = (+e.rep.sum || 0) + salePart(x);
       });
     });
@@ -2285,7 +2342,7 @@
   // группы продаж (свои доли) по ключу: [[название, доля продаж, сумма]], крупные сверху, хвост – в «другое»
   function groupSales(sales, key) {
     const m = {};
-    sales.filter(x => saleShare(x) > 0).forEach(x => { const k = key(x), g = m[k] || (m[k] = [k, 0, 0]); g[1] += saleShare(x); g[2] += salePart(x); });
+    sales.filter(x => saleShare(x) > 0).forEach(x => { const k = key(x), g = m[k] || (m[k] = [k, 0, 0]); g[1] += saleCount(x); g[2] += salePart(x); });
     const a = Object.values(m).sort((x, y) => y[1] - x[1]);
     if (a.length > 6) a.splice(5, a.length, a.slice(5).reduce((o, x) => [o[0], o[1] + x[1], o[2] + x[2]], ['другое', 0, 0]));
     return a.map(([n, k, s]) => [n, k, frac(k) + ' · ' + rub(s) + ' ₽']);
@@ -2458,7 +2515,7 @@
       heroHtml(r) +
       (list.length ? '<div class="bs-sales-list">' + list.map(x =>
         '<div class="bs-sales-row" data-id="' + x.id + '"><b>' + esc(x.who || x.fio || 'чат ' + x.dlg) + (x.mops || []).map(m => '<s class="bs-mop" data-m="' + esc(m) + '">' + esc(m) + '</s>').join('') + '</b><span>' + esc(x.name) + '</span>' +
-        '<em>' + rub(saleTotal(x)) + ' ₽ · ' + (x.cnt === false ? '0' : r2s(x.share)) + '</em>' + premTag(x) + (saleDone(x) ? curSh(x) : '<u>не заполнено</u>') +
+        '<em>' + rub(saleTotal(x)) + ' ₽ · ' + r2s(saleCount(x)) + '</em>' + premTag(x) + (saleDone(x) ? curSh(x) : '<u>не заполнено</u>') +
         '<i class="bs-sales-del" title="Удалить продажу">×</i></div>').join('') + '</div>'
         : '<div class="bs-empty">Продаж пока нет.<br>Открой чат клиента и нажми на круг «продано» справа<br>или перенеси продажи из Telegram – кнопка со значком самолётика внизу.</div>') +
       '<div class="bs-foot"><button data-a="me" class="bs-ghost" title="Кто ты – на тебя считаются продажи и отчёт">' + ico(ICO.user) + ' ' + (meSet() ? esc(meName()) : 'Кто я?') + '</button>' +
@@ -2537,13 +2594,13 @@
       const hit = all.filter(o => (findF !== 'mine' || o.x.cnt !== false) && (findF !== 'nosh' || toSheet(o.x) && !o.x.sh) &&
         (id ? String(o.x.dlg) === id : ws.every(w => o.hay.includes(w))));
       shown = hit.slice(0, 150);
-      const sum = hit.reduce((a, o) => a + saleTotal(o.x), 0), mine = hit.reduce((a, o) => a + saleShare(o.x), 0);
+      const sum = hit.reduce((a, o) => a + saleTotal(o.x), 0), mine = hit.reduce((a, o) => a + saleCount(o.x), 0);
       const row = (o, n) => {
         const x = o.x, d = o.e.d;
         return '<div class="bs-sales-row bs-find-row' + (x.cnt === false ? ' bs-find-other' : '') + '" data-n="' + n + '" title="Открыть и поправить">' +
           '<b>' + findHl(x.who || x.fio || 'чат ' + x.dlg, ws) + (x.mops || []).map(m => '<s class="bs-mop" data-m="' + esc(m) + '">' + esc(m) + '</s>').join('') + '</b>' +
           '<span>' + (x.fio && x.fio !== x.who ? findHl(x.fio, ws) + ' · ' : '') + (x.email ? '<a class="bs-find-mail" data-a="mail" title="Скопировать почту">' + findHl(x.email, ws) + '</a> · ' : '') + findHl(x.name, ws) + '</span>' +
-          '<em>' + rub(saleTotal(x)) + ' ₽ · ' + (x.cnt === false ? 'не моя' : r2s(x.share)) + '</em>' +
+          '<em>' + rub(saleTotal(x)) + ' ₽ · ' + (x.cnt === false ? 'не моя' : r2s(saleCount(x))) + '</em>' +
           '<small class="bs-find-d">' + (o.e.now ? 'сегодня' : WD[dmyDate(d).getDay()] + ', ' + d.slice(0, 5) + (d.slice(6) !== yr ? '.' + d.slice(8) : '')) + '</small>' +
           (!sheetUrl() ? '' : !toSheet(x) ? '<small class="bs-sales-sh"></small>' : x.sh || saleDone(x) ? curSh(x) : '<u>не заполнено</u>') +
           (x.dlg ? '<i class="bs-sales-del bs-find-chat" data-a="chat" title="Открыть чат">' + ico(ICO.chat) + '</i>' : '<i></i>') + '</div>';
@@ -2686,7 +2743,7 @@
             '<span>' + (+e.rep.links ? +e.rep.links + ' ' + plural(+e.rep.links, 'ссылка', 'ссылки', 'ссылок') : '') + '</span></em>' +
             (e.now || e.tab ? '<s></s>' : '<i class="bs-hist-del" title="Удалить смену из истории">×</i>') +
             '<div class="bs-hist-sales">' + (e.tab ? '' : histRepHtml(e.rep) + (e.sales.length ? e.sales.map((x, si) =>
-              '<div class="bs-hist-s' + (x.cnt === false ? ' bs-hist-other' : '') + '" ' + (e.now ? 'data-id="' + x.id + '"' : 'data-si="' + si + '"') + ' title="Открыть и поправить"><span>' + esc(x.who || x.fio || 'чат ' + x.dlg) + ' – ' + esc(x.name) + '</span><span>' + rub(saleTotal(x)) + ' ₽ · ' + (x.cnt === false ? 'не моя' : frac(x.share)) + premTag(x) + '</span>' +
+              '<div class="bs-hist-s' + (x.cnt === false ? ' bs-hist-other' : '') + '" ' + (e.now ? 'data-id="' + x.id + '"' : 'data-si="' + si + '"') + ' title="Открыть и поправить"><span>' + esc(x.who || x.fio || 'чат ' + x.dlg) + ' – ' + esc(x.name) + '</span><span>' + rub(saleTotal(x)) + ' ₽ · ' + (x.cnt === false ? 'не моя' : frac(saleCount(x))) + premTag(x) + '</span>' +
               (e.now ? histCurrentSheetLabel(f.statuses[si]) : !sheetOn ? '' : !toSheet(x) ? '<b class="bs-hist-sh"></b>' : shBad(x) ? '<button data-a="sheetfix" data-si="' + si + '" class="bs-hist-sh bs-warn" title="В таблице записано по-другому: ' + esc(shDiff(x).join('; ')) + '. Нажми, чтобы исправить в таблице">↻ табл.</button>' :
                 x.sh ? '<b class="bs-hist-sh" title="Эта продажа есть в Google Таблице">✓ табл.</b>' :
                 x.shAlso ? '<button data-a="sheet1" data-si="' + si + '" class="bs-hist-sh bs-warn" title="Этой продажи нет в таблице, но у этого человека там уже есть оплата (' + esc(x.shAlso) + ') – проверь, не ошибка ли. Нажми, чтобы отправить">⚠ в табл.</button>' :
@@ -2871,7 +2928,7 @@
           const x = e.sales[+t.dataset.si];
           if (!x || !confirm('Удалить из смены ' + e.d + ' продажу «' + (x.who || x.fio || x.name) + '»? Продано и сумма этой смены уменьшатся.')) return;
           e.sales.splice(+t.dataset.si, 1);
-          e.rep.bought = Math.max(0, Math.round(((+e.rep.bought || 0) - saleShare(x)) * 100) / 100);
+          e.rep.bought = Math.max(0, Math.round(((+e.rep.bought || 0) - saleCount(x)) * 100) / 100);
           e.rep.sum = Math.max(0, (+e.rep.sum || 0) - salePart(x));
         }
         histSave(f.h);
@@ -2919,7 +2976,7 @@
       '<div class="bs-hedit-2">' + field('price', 'Цена, ₽') + field('disc', 'Скидка', '₽ или 10%') + '</div>' +
       '<label><span>Менеджеры</span>' + saleMopChips(mopChoices) + '</label>' +
       '<label class="bs-sale-share"><span>Доля продажи</span><div class="bs-chips" data-g="share">' + SHARES.map(([v, t]) => '<em data-v="' + v + '">' + t + '</em>').join('') + '</div></label>' +
-      payChips() + field('email', 'Почта') + '<div class="bs-sale-note"></div>' +
+      saleCountField + payChips() + field('email', 'Почта') + '<div class="bs-sale-note"></div>' +
       (x.dlg ? '<a class="bs-hedit-chat" href="/app/messenger/?dialogId=' + encodeURIComponent(x.dlg) + '" target="_blank">Открыть чат ↗</a>' : '') + '</div>' +
       '<div class="bs-rep-btns"><button data-a="del" class="bs-sale-del">Удалить</button><span class="bs-tar-st"></span><button data-a="back">Назад</button><button data-a="save" class="bs-main">Сохранить</button></div></div>';
     document.body.appendChild(wrap);
@@ -2931,17 +2988,20 @@
       box.querySelectorAll('[data-g="mops"] em').forEach(m => m.classList.toggle('bs-on', x.mops.includes(m.dataset.v)));
       box.querySelectorAll('[data-g="share"] em').forEach(m => m.classList.toggle('bs-on', +m.dataset.v === +x.share));
       box.querySelector('.bs-sale-share').hidden = !x.cnt;
+      const count = box.querySelector('[data-k="countSale"]');
+      count.checked = x.countSale !== false;
+      count.disabled = !x.cnt;
       payPaint(box, x, x.cnt);
       premPaint(box, x, old, ymOf(e.d), x.cnt);
-      const dB = Math.round((saleShare(x) - saleShare(old)) * 100) / 100, dS = salePart(x) - salePart(old);
+      const dB = Math.round((saleCount(x) - saleCount(old)) * 100) / 100, dS = salePart(x) - salePart(old);
       note.textContent = (x.cnt ? 'Твоя: ' + rub(saleTotal(x)) + ' ₽' + (shareHow(x.share) || ' × 1') + ' = ' + rub(salePart(x)) + ' ₽' : 'Не твоя – в «Продано» и сумму не идёт') +
         (dB || dS ? ' · смена: продано ' + (dB >= 0 ? '+' : '') + r2s(dB) + ', сумма ' + (dS >= 0 ? '+' : '−') + rub(Math.abs(dS)) + ' ₽' : '') +
         (x.sh ? ' · уже в таблице: сумму, почту и число менеджеров там поправишь кнопкой «↻ табл.»' : '');
     };
     paint();
-    box.addEventListener('input', ev => { const k = ev.target.dataset.k; if (k) { x[k] = ev.target.value; paint(); } });
+    box.addEventListener('input', ev => { const k = ev.target.dataset.k; if (k) { x[k] = k === 'countSale' ? ev.target.checked : ev.target.value; paint(); } });
     // в истории могли что-то поменять в другой вкладке – перечитываем и сверяем перед записью
-    const fresh = () => { const h2 = histGet(), e2 = h2[hi]; return e2 && String(e2.end) === String(end) && e2.sales[si] ? { h2, e2 } : null; };
+    const fresh = () => { const h2 = histGet(), e2 = h2[hi]; return e2 && String(e2.end) === String(end) && JSON.stringify(e2.sales?.[si]) === JSON.stringify(old) ? { h2, e2 } : null; };
     box.addEventListener('click', ev => {
       const em = ev.target.closest('.bs-chips em'), a = ev.target.dataset.a;
       if (ev.target.matches('.bs-rep-head i')) return closeSale();
@@ -2969,7 +3029,7 @@
         premSave(x, old, ymOf(e.d));
         f.e2.sales[si] = histSale(x);
       }
-      r.bought = Math.max(0, Math.round(((+r.bought || 0) + saleShare(x) - saleShare(old)) * 100) / 100);
+      r.bought = Math.max(0, Math.round(((+r.bought || 0) + saleCount(x) - saleCount(old)) * 100) / 100);
       r.sum = Math.max(0, (+r.sum || 0) + salePart(x) - salePart(old));
       if (!histSave(f.h2)) return;
       openSales(saleBack || 'hist');
@@ -3795,12 +3855,15 @@
       const prior = histGet().filter(e => e.d !== td).flatMap(e => e.sales.map(s => ({ s, d: e.d })))
         .concat(td ? salesGet().map(s => ({ s, d: now })) : [], have.map(s => ({ s, d: td || now })));
       const paid = o => o.d.slice(0, 5) + ' – ' + rub(saleTotal(o.s)) + ' ₽';
+      const tars = jget(TAR_KEY, []);
       found = parseSales(ta.value).map((x, i, all) => {
         const k = i + ':' + x.dlg + ':' + x.price, forced = force.has(k);
         // клик по строке («всё-таки добавить») – отдельная продажа, ничего не дописываем
         const twin = x.bad || forced ? null : have.find(s => impSame(s, x));
         Object.assign(x, { k, mine: !x.bad && x.mops.includes(me), dup: !!twin, twin: !!twin, fill: twin ? impFill(twin, x, !td) : [], seen: '', warn: '' });
         if (x.bad || twin) return x;
+        const matches = tars.filter(t => [t.k, tarName(t)].some(n => norm(n) === norm(x.name)));
+        x.countSale = matches.length === 1 ? tariffCounts(matches[0]) : countsByName(x.name);
         // та же оплата уже внесена – скорее всего, в ТГ продублировали (ежемесячных оплат у нас нет)
         const same = prior.find(o => samePerson(o.s, x) && String(o.s.price) === x.price);
         if (same) { x.seen = 'уже есть ' + paid(same); x.dup = !forced; return x; }
@@ -3812,7 +3875,7 @@
       const ok = found.filter(x => !x.bad && !x.dup), my = ok.filter(x => x.mine), fills = found.filter(x => x.fill.length);
       out.innerHTML = found.length ? found.map(x =>
         '<div class="bs-imp-row' + (!x.bad && !x.dup ? '' : ' bs-off') + '"' + (x.seen || x.twin ? ' data-k="' + esc(x.k) + '" title="' + (x.dup ? 'Если это другая оплата – нажми, добавлю отдельно' : 'Нажми, чтобы не добавлять') + '"' : '') + '><b>' + esc(x.fio || 'чат ' + x.dlg) + x.mops.map(m => '<s class="bs-mop" data-m="' + esc(m) + '">' + esc(m) + '</s>').join('') + '</b>' +
-        '<em>' + (x.price ? rub(saleTotal(x)) + ' ₽' : '?') + ' · ' + (x.mine ? String(shareFor(x.mops.length)).replace('.', ',') : '0') + '</em><span>' + esc(x.name) + '</span>' +
+        '<em>' + (x.price ? rub(saleTotal(x)) + ' ₽' : '?') + ' · ' + (x.mine && x.countSale !== false ? String(shareFor(x.mops.length)).replace('.', ',') : '0') + '</em><span>' + esc(x.name) + '</span>' +
         '<u' + (x.warn || x.seen ? ' class="bs-warn"' : '') + '>' + (x.bad ? x.bad + ' – пропущу' : x.seen ? x.seen + (x.dup ? ' – повтор, пропущу' : ' – добавлю ещё раз') : x.fill.length ? 'уже в списке – допишу ' + x.fill.map(k => IMP_FILL[k]).join(', ') + ' (другая оплата – нажми)' : x.dup ? 'уже в списке (другая оплата – нажми)' : [x.warn, !x.mine && 'не твоя – без учёта в сумме'].filter(Boolean).join(' · ')) + '</u></div>').join('')
         : (ta.value.trim() ? '<div class="bs-tar-help">Продаж не нашёл – в тексте должна быть ссылка на чат BlueSales.</div>' : '');
       btn.disabled = !ok.length && !fills.length;
@@ -3836,7 +3899,7 @@
           h.filter(e => e.d === td).forEach(e => e.sales.forEach(sl => { const f = fills.find(x => impSame(sl, x)); if (f) impFill(sl, f, false, true); }));
           if (!histSave(h)) return;
         }
-        const xs = found.filter(x => !x.bad && !x.dup).map(f => ({ dlg: f.dlg, name: f.name, price: f.price, disc: f.disc, mops: f.mops, share: shareFor(f.mops.length), fio: f.fio, who: f.fio, email: f.email, cnt: f.mine }));
+        const xs = found.filter(x => !x.bad && !x.dup).map(f => ({ dlg: f.dlg, name: f.name, price: f.price, disc: f.disc, mops: f.mops, share: shareFor(f.mops.length), fio: f.fio, who: f.fio, email: f.email, cnt: f.mine, countSale: f.countSale }));
         if (xs.length && !histAddDay(td, xs)) return;
         openSales('hist');
         return tarHint(done(xs.length) + ' (история за ' + td + ')', true);
@@ -3846,9 +3909,9 @@
       let n = 0;
       found.filter(x => !x.bad && !x.dup).forEach(f => {
         const x = { id: Date.now().toString(36) + (n++), dlg: f.dlg, t: Date.now(), tar: 'own', name: f.name, price: f.price, disc: f.disc,
-          mops: f.mops, share: shareFor(f.mops.length), email: f.email, fio: f.fio, nick: f.nick, src: f.src, quote: f.quote, who: f.fio, imp: 1, cnt: f.mine };
+          mops: f.mops, share: shareFor(f.mops.length), email: f.email, fio: f.fio, nick: f.nick, src: f.src, quote: f.quote, who: f.fio, imp: 1, cnt: f.mine, countSale: f.countSale };
         // чужая продажа хранится в списке (cnt:false), но в «Продано» и сумму не идёт
-        if (saleShare(x)) soldAdd(saleShare(x));
+        if (saleCount(x)) soldAdd(saleCount(x));
         sumAdd(salePart(x));
         all.push(x);
       });
@@ -3978,6 +4041,7 @@
       '.bs-sform .bs-rep-btns{position:sticky;bottom:-14px;z-index:1;margin:6px -16px -14px;padding:10px 16px 14px;border-top:1px solid var(--bs-border,#D9E0E7);background:var(--bs-panel,#fff)}.bs-sform .bs-tar-st{margin-right:auto;align-self:center}' +
       '.bs-pay{gap:5px}.bs-pay b{flex-basis:100%;height:0}.bs-pay i{display:flex;align-items:center;min-width:64px;font-style:normal;font-size:11.5px;color:var(--bs-muted,#888)}.bs-pay em{padding:3px 10px;font-size:12px}' +
       '.bs-sale-cols{display:grid;grid-template-columns:1fr 1fr;gap:14px}@media (max-width:700px){.bs-sale-cols{grid-template-columns:1fr}}' +
+      '#bsSale .bs-count-sale{display:flex;flex-direction:row;align-items:center;gap:6px;margin-top:4px;cursor:pointer}#bsSale .bs-count-sale input{margin:0;accent-color:var(--bs-accent,#3b82f6);cursor:pointer}#bsSale .bs-count-sale input:focus-visible{outline:2px solid var(--bs-accent,#3b82f6)}' +
       '.bs-sale-form{display:flex;flex-direction:column;gap:7px}' +
       '#bsSale label{display:flex;flex-direction:column;gap:3px;font-size:11.5px;color:var(--bs-muted,#888)}' +
       '#bsSale input,#bsSale select,.bs-sale-form textarea{padding:5px 8px;border:1px solid var(--bs-border,#D9E0E7);border-radius:7px;background:transparent;color:var(--bs-text,#222);font:13px inherit;outline:none;resize:vertical;color-scheme:light dark}' +
