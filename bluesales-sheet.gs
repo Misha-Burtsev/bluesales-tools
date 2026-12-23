@@ -41,15 +41,23 @@ function doPost(e) {
     // (две оплаты в одном чате на одну сумму – это две строки)
     const memo = { used: new Set() };
     if (body.rows) return out(Object.assign({ ok: true }, sheetRows(ss, body.rows, memo)));
-    // fix – то же, что сверка, но у найденных продаж с fix:1 пишем сумму, почту и число менеджеров из помощника
-    const list = body.find || body.fix;
+    // Исправление работает на найденной строке. fixTypes поддерживает также колонки B и F.
+    const fixes = body.fixTypes || body.fix, list = body.find || fixes;
     if (list) return out({ ok: true, res: list.map(s => {
       try {
         const r = findSale(ss, s, null, memo) || { st: 'miss' };
-        if (body.fix && s.fix && r.st === 'dup') {
-          const sh = memo[dayKey(s.d)].sh, v = { sum: +s.sum || 0, email: String(s.email || '').trim(), mops: +s.mops || 1 };
+        if (s.fixType && r.st === 'miss') throw new Error('Не нашёл подходящую строку за ' + s.d);
+        if (!body.find && fixes && s.fix && r.st === 'dup') {
+          const sh = memo[dayKey(s.d)].sh, v = {};
+          if (body.fixTypes && s.fixType) {
+            if (![s.kind, s.pay].every(value => typeof value === 'string' && value.trim() && !value.trim().startsWith('=')))
+              throw new Error('Не указан тип продукта или оплаты');
+            Object.assign(v, { kind: s.kind.trim(), pay: s.pay.trim() });
+          }
+          if (!s.fixType || s.fixDetails)
+            Object.assign(v, { sum: +s.sum || 0, email: String(s.email || '').trim(), mops: +s.mops || 1 });
           Object.keys(v).forEach(k => sh.getRange(r.row, COL[k]).setValue(v[k]));
-          return Object.assign({ st: 'fix', row: r.row, sheet: r.sheet }, v);
+          return Object.assign(r, v, { st: 'fix' });
         }
         return r;
       }
@@ -151,25 +159,34 @@ function findSale(ss, s, got, memo) {
   // was – сумма, с которой продажа записана в таблицу (в помощнике её потом поправили): сначала ищем строку по ней
   const used = memo && memo.used, was = s.was != null && s.was !== '' ? +s.was : null;
   const scan = (vals, forms, n, name) => {
-    let day = '', hitWas = 0, hitSum = 0;   // дата пишется только у первой продажи дня
+    let day = '', rowDay = null, hitWas = 0, hitSum = 0, wasCount = 0, sumCount = 0;
+    // Дата пишется только у первой продажи дня.
     for (let r = 2; r <= n; r++) {
       const v = vals[r - 1], link = String(v[COL.link - 1]) + forms[r - 1][0];
-      if (v[COL.date - 1] !== '') day = dmOf(v[COL.date - 1]);
+      if (v[COL.date - 1] !== '') {
+        day = dmOf(v[COL.date - 1]);
+        rowDay = s.fixType ? dayOf(v[COL.date - 1], p.y) : null;
+      }
       const byDlg = re && re.test(link), sum = +v[COL.sum - 1];
       // force – помощник уже сверил и знает, что это отдельная оплата
       if (!name && byDlg && !s.force && !(used && used.has(sh.getName() + ':' + r))) {
-        if (!hitWas && was !== null && sum === was) hitWas = r;
-        if (!hitSum && sum === +s.sum) hitSum = r;
+        if (!s.fixType || rowDay && ord(rowDay) === ord(p)) {
+          if (was !== null && sum === was) { if (!hitWas) hitWas = r; wasCount++; }
+          if (sum === +s.sum) { if (!hitSum) hitSum = r; sumCount++; }
+        }
       }
       if (byDlg || mail && String(v[COL.email - 1]).trim().toLowerCase() === mail)
         also.push(name ? { row: r, sum, d: day, sheet: name } : { row: r, sum, d: day });
     }
+    if (s.fixType && (hitWas ? wasCount : sumCount) > 1)
+      throw new Error('За ' + s.d + ' найдено несколько оплат с такой суммой. Проверь строки в таблице');
     const r = hitWas || hitSum;
     if (!r) return null;
     if (used) used.add(sh.getName() + ':' + r);
     // что в этой строке сейчас – помощник сравнит со своей продажей
     const v = vals[r - 1];
-    return { st: 'dup', row: r, sheet: sh.getName(), sum: +v[COL.sum - 1] || 0, email: String(v[COL.email - 1]).trim(), mops: +v[COL.mops - 1] || 0 };
+    return { st: 'dup', row: r, sheet: sh.getName(), sum: +v[COL.sum - 1] || 0, email: String(v[COL.email - 1]).trim(), mops: +v[COL.mops - 1] || 0,
+      kind: String(v[COL.kind - 1]).trim(), pay: String(v[COL.pay - 1]).trim() };
   };
   const dup = scan(vals, forms, n);
   if (dup) return dup;
