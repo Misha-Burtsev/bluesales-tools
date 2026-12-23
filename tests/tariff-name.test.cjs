@@ -164,3 +164,40 @@ test('Telegram import recognizes a custom tariff title in a separate line or bes
     assert.equal(sale.price, '11490');
   }
 });
+
+test('custom tariff counts survive JSON import, preserve legacy settings and distinguish zero from automatic', () => {
+  const read = context.catalogImport;
+  const parse = context.parseCountUnits;
+  const units = vm.runInContext('tariffUnits', context);
+  const tariff = { k: 'мат мес кур', u: 'https://example.org', p: '6990', countSale: false };
+  const file = tar => JSON.stringify({ app: 'bluesales-tariffs', tar: [tar] });
+  assert.equal(parse('0,5'), 0.5);
+  assert.equal(parse('3'), 3);
+  assert.equal(parse(' '), null);
+  assert.ok(Number.isNaN(parse('-1')));
+  assert.ok(Number.isNaN(parse('1,2,3')));
+  for (const amount of [0, 0.5, 3]) {
+    const configured = read('tar', file({ ...tariff, countUnits: amount }), []).result[0];
+    assert.equal(units(configured), amount);
+    assert.equal(read('tar', file(tariff), [configured]).result[0].countUnits, amount);
+    assert.equal(read('tar', file({ ...tariff, countUnits: null }), [configured]).result[0].countUnits, null);
+  }
+  assert.equal(units(tariff), 0);
+  assert.equal(units({ k: 'комбо' }), 2);
+});
+
+test('custom count changes programs while the saved check, amount and sheet payload use the original sale', () => {
+  const run = code => vm.runInContext(code, context);
+  const count = run('saleCount'), check = run('checkCount'), part = run('salePart'), row = run('sheetSale'), save = run('histSale');
+  const sale = { name: 'Математика', share: 0.5, price: 6990, productKind: '1 предмет', dlg: '4242' };
+  const payment = row('23.12.2026', sale);
+  for (const [units, expected] of [[0, 0], [0.5, 0.25], [3, 1.5], [undefined, 0.5]]) {
+    const configured = { ...sale, countUnits: units };
+    assert.equal(count(save(configured)), expected);
+    assert.equal(check(expected, [configured]), 0.5);
+    assert.equal(part(configured), 3495);
+    assert.deepEqual(row('23.12.2026', configured), payment);
+  }
+  assert.equal(count({ ...sale, countUnits: 3, countSale: false }), 0);
+  assert.equal(count({ ...sale, countUnits: 3, cnt: false }), 0);
+});
