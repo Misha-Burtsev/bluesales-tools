@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         BlueSales – помощник
 // @namespace    bluesales-sounds
-// @version      1.63.7
+// @version      1.63.8
 // @description  Звуки, избранные смайлики и поиск по ним, переключатель темы, таймер «клиент ждёт», черновики по чатам, поиск по быстрым фразам, предпросмотр чата без прочтения в мессенджере BlueSales.
 // @match        https://bluesales.ru/*
 // @run-at       document-start
@@ -1553,7 +1553,7 @@
       '<div class="bs-rep-range bs-tar-tabs"><span data-tab="tar" class="bs-on">Тарифы</span><span data-tab="snip">Свои фразы</span></div>' +
       '<div class="bs-tar-pane" data-pane="tar"><div class="bs-tar-help">В сообщении пиши <code>{мат мес сам}</code> – подставится ссылка. ' +
       'Слова: мат / баз / рус / комбо · мес / год · кур / сам, порядок любой.</div>' +
-      '<div class="bs-tr bs-th"><span>Сокращение</span><span>Ссылка</span><span>Цена, ₽</span><span>Название в отчёте</span><span title="Учитывать в счётчике продаж">В счётчик</span><span></span><span></span></div>' +
+      '<div class="bs-tr bs-th"><span></span><span>Сокращение</span><span>Ссылка</span><span>Цена, ₽</span><span>Название в отчёте</span><span title="Учитывать в количестве продаж">В счётчик</span><span></span></div>' +
       '<div class="bs-tbody" data-list="tar"></div><button class="bs-tar-add" data-add="tar">+ Добавить тариф</button></div>' +
       '<div class="bs-tar-pane" data-pane="snip" hidden><div class="bs-tar-help">В сообщении пиши <code>{мат отзывы}</code> – подставится текст. Слова ключа – в любом порядке.</div>' +
       '<div class="bs-tr bs-sr bs-th"><span>Ключ</span><span>Текст или ссылка</span><span></span></div>' +
@@ -1570,7 +1570,8 @@
       const r = document.createElement('div');
       r.className = kind === 'tar' ? 'bs-tr' : 'bs-tr bs-sr';
       r.innerHTML = kind === 'tar'
-        ? '<input data-f="k" placeholder="мат мес сам"><input data-f="u" placeholder="https://…"><input data-f="p" placeholder="0" inputmode="numeric"><input data-f="n" placeholder="соберётся само"><input class="bs-tar-count" type="checkbox" aria-label="Учитывать тариф в счётчике продаж" title="Учитывать в счётчике продаж"><div class="bs-tar-order"><button type="button" data-move="-1" aria-label="Переместить тариф вверх">↑</button><button type="button" data-move="1" aria-label="Переместить тариф вниз">↓</button></div><i title="Удалить">×</i>'
+        ? '<button type="button" class="bs-tar-grip" draggable="true" aria-label="Переместить тариф. Перетащи или нажми стрелку вверх или вниз" title="Перетащи, чтобы поменять порядок"><svg viewBox="0 0 12 16" width="12" height="16" aria-hidden="true"><path d="M4 3h.01M8 3h.01M4 8h.01M8 8h.01M4 13h.01M8 13h.01" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/></svg></button>' +
+          '<input data-f="k" placeholder="мат мес сам"><input data-f="u" placeholder="https://…"><input data-f="p" placeholder="0" inputmode="numeric"><input data-f="n" placeholder="соберётся само"><input class="bs-tar-count" type="checkbox" aria-label="Учитывать тариф в счётчике продаж" title="Учитывать в счётчике продаж"><i title="Удалить">×</i>'
         : '<input data-f="k" placeholder="мат отзывы"><textarea data-f="v" rows="1" placeholder="Текст, можно в несколько строк"></textarea><i title="Удалить">×</i>';
       r.querySelectorAll('[data-f]').forEach(e => { e.value = (x && x[e.dataset.f]) || ''; e.spellcheck = false; });
       if (kind === 'tar') {
@@ -1601,19 +1602,72 @@
       st.className = 'bs-tar-st' + (bad ? ' bs-warn' : '');
       st.textContent = bad ? 'Не сохранено строк: ' + bad + ' – заполни сокращение и ссылку' : '✓ Сохранено';
     };
-    const orderButtons = () => {
-      for (const r of lists.tar.children) {
-        r.querySelector('[data-move="-1"]').disabled = !r.previousElementSibling;
-        r.querySelector('[data-move="1"]').disabled = !r.nextElementSibling;
-      }
+    const moveTariff = (r, target, before) => {
+      if (!target || r === target) return;
+      if (before) target.before(r); else target.after(r);
+      save();
     };
+    const tariffList = lists.tar;
+    let dragged, dropTarget;
+    const clearDrop = () => {
+      dropTarget?.classList.remove('bs-drop-before', 'bs-drop-after');
+      dropTarget = null;
+    };
+    const dropPosition = ev => {
+      const target = ev.target.closest('.bs-tr') || tariffList.lastElementChild;
+      if (!target || target === dragged) return null;
+      const bounds = target.getBoundingClientRect();
+      return { target, before: ev.clientY < bounds.top + bounds.height / 2 };
+    };
+    tariffList.addEventListener('dragstart', ev => {
+      const grip = ev.target.closest('.bs-tar-grip');
+      if (!grip) return;
+      dragged = grip.closest('.bs-tr');
+      ev.dataTransfer.effectAllowed = 'move';
+      ev.dataTransfer.setData('text/plain', val(dragged, 'k'));
+      ev.dataTransfer.setDragImage(dragged, 12, 15);
+      dragged.classList.add('bs-dragging');
+    });
+    tariffList.addEventListener('dragover', ev => {
+      if (!dragged) return;
+      ev.preventDefault();
+      ev.dataTransfer.dropEffect = 'move';
+      clearDrop();
+      const position = dropPosition(ev);
+      if (!position) return;
+      dropTarget = position.target;
+      dropTarget.classList.add(position.before ? 'bs-drop-before' : 'bs-drop-after');
+    });
+    tariffList.addEventListener('dragleave', ev => {
+      if (!tariffList.contains(ev.relatedTarget)) clearDrop();
+    });
+    const finishDrag = () => {
+      clearDrop();
+      dragged?.classList.remove('bs-dragging');
+      dragged = null;
+    };
+    tariffList.addEventListener('drop', ev => {
+      if (!dragged) return;
+      ev.preventDefault();
+      const r = dragged, position = dropPosition(ev);
+      finishDrag();
+      if (position) moveTariff(r, position.target, position.before);
+    });
+    tariffList.addEventListener('dragend', finishDrag);
+    tariffList.addEventListener('keydown', ev => {
+      const grip = ev.target.closest('.bs-tar-grip');
+      if (!grip || (ev.key !== 'ArrowUp' && ev.key !== 'ArrowDown')) return;
+      ev.preventDefault();
+      const r = grip.closest('.bs-tr'), up = ev.key === 'ArrowUp';
+      moveTariff(r, up ? r.previousElementSibling : r.nextElementSibling, up);
+      grip.focus();
+    });
     wrap.flush = () => { if (tm) save(); };
     jget(TAR_KEY, []).forEach(t => row('tar', t));
     jget(SNIP_KEY, []).forEach(t => row('snip', t));
     const file = wrap.querySelector('input[type=file]');
     file.addEventListener('change', () => { clearTimeout(tm); const f = file.files[0]; file.value = ''; if (f) f.text().then(t => { if (tarImport(t)) { closeTariffs(); openTariffs(); } }); });
     if (!lists.tar.children.length) row('tar');
-    orderButtons();
     if (!lists.snip.children.length) row('snip');
     requestAnimationFrame(() => wrap.querySelectorAll('textarea').forEach(grow));
     wrap.addEventListener('input', ev => {
@@ -1628,16 +1682,6 @@
     });
     wrap.addEventListener('click', ev => {
       const t = ev.target, tab = t.dataset.tab, add = t.dataset.add;
-      if (t.dataset.move) {
-        const r = t.closest('.bs-tr'), up = +t.dataset.move < 0;
-        const neighbor = up ? r.previousElementSibling : r.nextElementSibling;
-        if (!neighbor) return;
-        if (up) neighbor.before(r); else neighbor.after(r);
-        orderButtons();
-        (t.disabled ? r.querySelector('button:not(:disabled)') : t)?.focus();
-        r.scrollIntoView({ block: 'nearest' });
-        return save();
-      }
       if (t.dataset.x) { clearTimeout(tm); save(); return t.dataset.x === 'out' ? tarExport() : file.click(); }
       if (t.matches('.bs-rep-head i')) closeTariffs();
       else if (tab) {
@@ -1646,13 +1690,12 @@
         wrap.querySelectorAll('textarea').forEach(grow);
       } else if (add) {
         const r = row(add);
-        if (add === 'tar') orderButtons();
         r.querySelector('[data-f]').focus();
         lists[add].scrollTop = lists[add].scrollHeight;
       } else if (t.matches('.bs-tr:not(.bs-th) > i')) {
         const r = t.closest('.bs-tr');
         if ([...r.querySelectorAll('[data-f]')].some(e => e.value.trim()) && !confirm('Удалить «' + (val(r, 'k') || 'строку') + '»?')) return;
-        r.remove(); orderButtons(); save();
+        r.remove(); save();
       }
     });
     wrap.addEventListener('mousedown', ev => { if (ev.target === wrap) closeTariffs(); });
@@ -1668,11 +1711,12 @@
       'background:var(--bs-panel,#fff);color:var(--bs-text,#222);border:1px solid var(--bs-border,#D9E0E7);box-shadow:0 12px 40px rgba(0,0,0,.25)}' +
       '.bs-tar-help{font-size:12px;line-height:1.5;color:var(--bs-muted,#888);margin-bottom:8px}' +
       '.bs-tar-help code{padding:0 4px;border-radius:4px;background:var(--bs-hover,#f3f5f8);color:var(--bs-text,#222)}' +
-      '.bs-tr{display:grid;grid-template-columns:minmax(80px,110px) minmax(100px,1fr) 65px minmax(110px,170px) 55px 44px 24px;gap:6px;align-items:start;margin-bottom:6px}' +
+      '.bs-tr{display:grid;grid-template-columns:20px minmax(80px,110px) minmax(100px,1fr) 65px minmax(110px,170px) 55px 24px;gap:6px;align-items:start;margin-bottom:6px}' +
       '[data-pane="tar"] .bs-tr{min-width:520px}[data-pane="tar"]{overflow-x:auto}.bs-th{padding-right:2px}' +
       '#bsTar .bs-tar-count{width:16px;height:16px;margin:auto;accent-color:var(--bs-accent,#3b82f6);cursor:pointer}' +
-      '.bs-tar-order{display:flex;align-items:center;justify-content:center;height:30px}.bs-tar-order button{padding:0;width:22px;height:26px;border:0;border-radius:5px;background:none;color:var(--bs-muted,#888);cursor:pointer}' +
-      '.bs-tar-order button:hover:not(:disabled){background:var(--bs-hover,#f5f7fa);color:var(--bs-text,#222)}.bs-tar-order button:disabled{opacity:.3;cursor:default}' +
+      '.bs-tar-grip{display:grid;place-items:center;width:20px;height:30px;padding:0;border:0;border-radius:5px;background:none;color:var(--bs-muted,#888);cursor:grab}' +
+      '.bs-tar-grip:hover,.bs-tar-grip:focus-visible{background:var(--bs-hover,#f5f7fa);color:var(--bs-text,#222)}.bs-tar-grip:active{cursor:grabbing}.bs-tar-grip svg{pointer-events:none}' +
+      '.bs-dragging{opacity:.45}.bs-drop-before{box-shadow:0 -2px var(--bs-accent,#3b82f6)}.bs-drop-after{box-shadow:0 2px var(--bs-accent,#3b82f6)}' +
       '.bs-tr.bs-sr{grid-template-columns:150px minmax(0,1fr) 24px}' +
       '.bs-th{margin-bottom:4px;font-size:11.5px;color:var(--bs-muted,#888)}.bs-th span{padding-left:2px}' +
       '.bs-tbody{max-height:min(420px,calc(100vh - 300px));overflow:auto;padding-right:2px}' +
@@ -1805,7 +1849,7 @@
   // доля, которая идёт в отчёт: продажа не на меня (cnt === false) хранится в списке, но не считается
   const saleShare = s => s && s.cnt !== false ? s.share : 0;
   const saleCount = s => s?.countSale === false ? 0 : saleShare(s);
-  const saleCountField = '<label class="bs-count-sale"><input type="checkbox" data-k="countSale"> <span>Учитывать в «Продано»</span></label>';
+  const saleCountField = '<label class="bs-count-sale"><input type="checkbox" data-k="countSale"> <span>Учитывать в количестве продаж</span></label>';
   // скидка: число – в рублях, «10%» – процент от цены; итог = цена − скидка, от итога считается отчёт
   function saleDisc(s) {
     const p = +s.price || 0, d = String(s.disc || '').replace(',', '.').trim();
