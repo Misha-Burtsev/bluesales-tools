@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         BlueSales – помощник
 // @namespace    bluesales-sounds
-// @version      1.64.3
+// @version      1.64.4
 // @description  Звуки, избранные смайлики и поиск по ним, переключатель темы, таймер «клиент ждёт», черновики по чатам, поиск по быстрым фразам, предпросмотр чата без прочтения в мессенджере BlueSales.
 // @match        https://bluesales.ru/*
 // @run-at       document-start
@@ -81,11 +81,11 @@
   const send = XMLHttpRequest.prototype.send, open = XMLHttpRequest.prototype.open;
   XMLHttpRequest.prototype.open = function (m, url) { this._bsUrl = String(url || ''); return open.apply(this, arguments); };
   XMLHttpRequest.prototype.send = function (body) {
-    const text = this._bsUrl + ' ' + (typeof body === 'string' ? body : '');
+    const text = this._bsUrl + ' ' + (typeof body === 'string' || body instanceof URLSearchParams ? body : '');
     if (/dialogs\.sendMessage/.test(text)) {
       const id = curDialog();
       playSent();
-      this.addEventListener('load', () => { if (this.status >= 200 && this.status < 300) { onSent(id); tarSent(text); } else failTone(); });
+      this.addEventListener('load', () => { if (this.status >= 200 && this.status < 300) { onSent(id); tarSent(this._bsUrl, body); } else failTone(); });
       this.addEventListener('error', failTone);
     } else if (/dialogs\.getMessages/.test(this._bsUrl)) {
       // сайт открыл чат (из списка, левых напоминаний или по ссылке); свой предпросмотр не считаем
@@ -98,10 +98,15 @@
   };
   const nativeFetch = window.fetch;
   window.fetch = function (input, init) {
-    const url = typeof input === 'string' ? input : (input && input.url) || '';
-    const body = init && typeof init.body === 'string' ? init.body : '';
+    const url = typeof input === 'string' ? input : (input && (input.url || input.href)) || '';
+    const body = init?.body;
+    const isSend = /dialogs\.sendMessage/.test(url + ' ' + (typeof body === 'string' || body instanceof URLSearchParams ? body : ''));
+    const requestBody = isSend && body == null && input instanceof Request && !input.bodyUsed ? input.clone().text().catch(() => '') : body;
     const p = nativeFetch.apply(this, arguments);
-    if (/dialogs\.sendMessage/.test(url + ' ' + body)) { playSent(); p.then(r => { if (!r.ok) failTone(); else tarSent(url + ' ' + body); }).catch(failTone); }
+    if (isSend) {
+      playSent();
+      p.then(async r => { if (!r.ok) failTone(); else tarSent(url, await requestBody); }).catch(failTone);
+    }
     return p;
   };
   // ---------- Смайлики: избранное, поиск, сворачивание ----------
@@ -1527,13 +1532,54 @@
     ta.dispatchEvent(new Event('input', { bubbles: true }));
     tarHint('✓ ' + (sn ? 'фраза: ' : '') + res.t.k + (res.t.p ? ' – ' + res.t.p + ' ₽' : ''), true);
   }
-  // сообщение ушло – сколько в нём ссылок из тарифов и на заказы, столько +1 в «Ссылки»
-  function tarSent(raw) {
-    let t = raw.replace(/\\\//g, '/');
-    try { t += ' ' + decodeURIComponent(raw.replace(/\+/g, ' ')); } catch (e) {}
-    // плюс ссылки на заказ (…/sales/shop/deal?id=…) – каждый заказ один раз
-    const deals = new Set([...t.matchAll(/\/sales\/shop\/deal\?id=(\d+)/g)].map(m => m[1]));
-    const n = jget(TAR_KEY, []).filter(x => x.u && t.includes(x.u)).length + deals.size;
+  // Сообщение может прийти в API как JSON, параметры формы или обычный текст.
+  function sentLinkTexts(body) {
+    if (body instanceof FormData || body instanceof URLSearchParams) return Array.from(body.values()).filter(v => typeof v === 'string').flatMap(sentLinkTexts);
+    if (typeof body !== 'string' || !body) return [];
+    const text = body.trim();
+    if (/^[{\[]/.test(text)) {
+      try {
+        const strings = value => typeof value === 'string' ? [value] :
+          value && typeof value === 'object' ? Object.values(value).flatMap(strings) : [];
+        return strings(JSON.parse(text));
+      } catch (e) {}
+    }
+    if (/^\??[\w.%[\]-]+=/.test(text)) return sentLinkTexts(new URLSearchParams(text));
+    return [text];
+  }
+  function tariffLinkKey(value) {
+    try {
+      const url = new URL(value);
+      if (url.protocol !== 'http:' && url.protocol !== 'https:') return '';
+      for (const key of new Set(url.searchParams.keys())) {
+        if (/^(utm_|(?:gclid|fbclid|yclid|_ga)$)/i.test(key)) url.searchParams.delete(key);
+      }
+      url.searchParams.sort();
+      return url.host + url.pathname.replace(/\/$/, '') + url.search + url.hash;
+    } catch (e) { return ''; }
+  }
+  function sentLinkCount(texts, tariffs) {
+    const keys = new Set(tariffs.map(t => tariffLinkKey(t.u)).filter(Boolean)), sent = new Set();
+    for (const text of texts) {
+      const links = text.replace(/&amp;/gi, '&').matchAll(/https?:\/\/[^\s<>"']+|\/sales\/shop\/deal\?id=\d+/gi);
+      for (const [raw] of links) {
+        const trimmed = raw.replace(/[)\]}.;,!?…]+$/, '');
+        const deal = /\/sales\/shop\/deal\?id=(\d+)(?=[&#]|$)/.exec(trimmed);
+        if (deal) sent.add('deal:' + deal[1]);
+        else {
+          const key = tariffLinkKey(raw), shortKey = tariffLinkKey(trimmed);
+          if (keys.has(key)) sent.add(key);
+          else if (keys.has(shortKey)) sent.add(shortKey);
+        }
+      }
+    }
+    return sent.size;
+  }
+  // Одинаковые ссылки учитываем один раз за сообщение, даже если они есть в нескольких тарифах.
+  function tarSent(url, body) {
+    const start = url.indexOf('?');
+    const query = start < 0 ? '' : url.slice(start + 1);
+    const n = sentLinkCount([...sentLinkTexts(query), ...sentLinkTexts(body)], jget(TAR_KEY, []));
     if (n) linksSet(linksGet() + n);
   }
   const CATALOGS = {
@@ -1606,7 +1652,7 @@
       editing = null;
       wrap.querySelectorAll('.bs-tar-foot button').forEach(b => { b.hidden = false; });
       body.innerHTML = '<div class="bs-catalog-tools"><p class="bs-tar-help">' +
-        (isTariff ? 'Вставь <code>{мат мес сам}</code> в чат, чтобы подставить ссылку на оплату.' : 'Вставь <code>{ключ фразы}</code> в чат, чтобы подставить её текст.') +
+        (isTariff ? 'Вставь <code>{мат мес сам}</code> в чат, чтобы подставить ссылку на оплату. Отправленные ссылки из тарифов автоматически идут в счётчик смены.' : 'Вставь <code>{ключ фразы}</code> в чат, чтобы подставить её текст.') +
         '</p><button class="bs-catalog-main" type="button" data-a="add">+ Добавить ' + config.item + '</button></div>' +
         '<div class="bs-tbody">' + (list.length ? list.map((x, i) =>
           '<div class="bs-catalog-row' + (isTariff ? ' bs-catalog-tariff' : '') + '" data-i="' + i + '">' + (isTariff ? grip : '') +
