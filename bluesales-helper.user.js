@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         BlueSales – помощник
 // @namespace    bluesales-sounds
-// @version      1.65.0
+// @version      1.66.0
 // @description  Звуки, избранные смайлики и поиск по ним, переключатель темы, таймер «клиент ждёт», черновики по чатам, поиск по быстрым фразам, предпросмотр чата без прочтения в мессенджере BlueSales.
 // @match        https://bluesales.ru/*
 // @run-at       document-start
@@ -1603,6 +1603,26 @@
     { id: 'combo', name: 'Комбо', color: '#7759dc' },
   ];
   const NO_TAR_GROUP = { id: '', name: 'Без группы', color: '#929daa' };
+  const TAR_PERIODS = [
+    { id: 'month', name: 'Месяц' },
+    { id: 'half', name: 'Полгода' },
+    { id: 'year', name: 'Год' },
+    { id: 'other', name: 'Другое' },
+  ];
+  function tariffPeriod(t) {
+    if (TAR_PERIODS.some(p => p.id === t.period)) return t.period;
+    const words = text => norm(text || '').split(/[^а-яa-z0-9]+/);
+    const tags = words(t.k), title = words(t.n);
+    const month = w => /^(мес$|месяц|помесяч)/.test(w);
+    const half = w => /^(полугод|полгода)/.test(w);
+    const year = w => /^(год$|годов)/.test(w);
+    if (tags.some(month) || tags.includes('блок')) return 'month';
+    if (tags.some(half)) return 'half';
+    if (tags.some(year)) return 'year';
+    if (title.some(month) || title.some(w => MONTHS.includes(w))) return 'month';
+    if (title.some(half)) return 'half';
+    return title.some(year) ? 'year' : 'other';
+  }
   function tariffGroups(raw) {
     const seen = new Set();
     return (Array.isArray(raw) ? raw : []).filter(g => {
@@ -1636,7 +1656,8 @@
     return { k, u: catalogString(x?.u), p: catalogString(x?.p).replace(/\s/g, '').replace(',', '.'), n: catalogString(x?.n),
       productKind: PRODUCT_KINDS.includes(x?.productKind) ? x.productKind : null,
       countSale: typeof x?.countSale === 'boolean' ? x.countSale : null, countUnits: parseCountUnits(x?.countUnits),
-      group: x?.group === null || typeof x?.group === 'string' ? x.group : undefined };
+      group: x?.group === null || typeof x?.group === 'string' ? x.group : undefined,
+      period: x?.period === null || TAR_PERIODS.some(p => p.id === x?.period) ? x.period : undefined };
   }
   function catalogImport(kind, text, list) {
     const j = JSON.parse(text);
@@ -1657,6 +1678,7 @@
         if (!Object.hasOwn(source, 'countSale')) x.countSale = result[i].countSale ?? null;
         if (!Object.hasOwn(source, 'countUnits')) x.countUnits = parseCountUnits(result[i].countUnits);
         if (!Object.hasOwn(source, 'group')) x.group = result[i].group;
+        if (!Object.hasOwn(source, 'period')) x.period = result[i].period;
       }
       if (JSON.stringify(catalogItem(kind, result[i])) !== JSON.stringify(x)) { result[i] = x; changed++; }
     });
@@ -1667,7 +1689,7 @@
     closeTariffs();
     const config = CATALOGS[kind], isTariff = kind === 'tar';
     let list = jget(config.key, []), editing = null, dragged = null, dropTarget = null;
-    let groups = isTariff ? tariffGroups(jget(TAR_GROUP_KEY, TAR_GROUPS)) : [], query = '', groupFilter = '*';
+    let groups = isTariff ? tariffGroups(jget(TAR_GROUP_KEY, TAR_GROUPS)) : [], query = '', groupFilter = '*', periodFilter = '*';
     const wrap = document.createElement('div');
     wrap.id = 'bsTarWrap';
     if (isTariff) wrap.classList.add('bs-tar-table-wrap');
@@ -1696,31 +1718,51 @@
     const grip = '<button type="button" class="bs-tar-grip" draggable="true" aria-label="Переместить тариф" title="Перетащи или нажми ↑ / ↓">' +
       '<svg viewBox="0 0 12 16" width="12" height="16" aria-hidden="true"><path d="M4 3h.01M8 3h.01M4 8h.01M8 8h.01M4 13h.01M8 13h.01" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/></svg></button>';
     const groupOptions = () => groups.concat(NO_TAR_GROUP).map(g => '<option value="' + g.id + '">' + esc(g.name) + '</option>').join('');
+    const periodOptions = TAR_PERIODS.map(p => '<option value="' + p.id + '">' + p.name + '</option>').join('');
     const showTable = () => {
       const scroll = body.querySelector('.bs-tbody');
       const words = norm(query).trim().split(/\s+/).filter(Boolean);
-      const visible = groups.concat(NO_TAR_GROUP).filter(g => groupFilter === '*' || g.id === groupFilter).map(g => ({
-        ...g,
-        rows: list.map((x, i) => ({ x, i })).filter(({ x }) => {
-          const haystack = norm([x.k, tarName(x), g.name, x.u].join(' '));
-          return (!composer || tariffLinkKey(x.u)) && tariffGroup(x, groups) === g.id && words.every(w => haystack.includes(w));
-        })
-      })).filter(g => g.rows.length || !words.length && !composer && g.id && groupFilter !== '*');
-      scroll.innerHTML = visible.length ? '<table class="bs-tar-table"><thead><tr>' + (composer ? '' : '<th aria-label="Порядок"></th>') +
-        '<th scope="col">Тариф</th><th scope="col">Цена</th>' + (composer ? '' : '<th scope="col">В счётчик</th>') + '<th scope="col">Ссылка на оплату</th><th aria-label="Действия"></th></tr></thead>' +
-        visible.map(g => '<tbody><tr class="bs-tar-group-row" data-group="' + g.id + '" style="--tar-color:' + g.color + '"><th colspan="' + (composer ? 4 : 6) + '">' +
+      const groupsById = new Map(groups.concat(NO_TAR_GROUP).map(g => [g.id, { ...g, periods: new Map() }]));
+      list.forEach((x, i) => {
+        if (composer && !tariffLinkKey(x.u)) return;
+        const group = groupsById.get(tariffGroup(x, groups)), period = tariffPeriod(x);
+        if (groupFilter !== '*' && groupFilter !== group.id || periodFilter !== '*' && periodFilter !== period) return;
+        const name = tarName(x), periodName = TAR_PERIODS.find(p => p.id === period).name;
+        const haystack = norm([x.k, name, group.name, periodName, x.u].join(' '));
+        if (!words.every(w => haystack.includes(w))) return;
+        if (!group.periods.has(period)) group.periods.set(period, []);
+        group.periods.get(period).push({ x, i, name });
+      });
+      const visible = [...groupsById.values()].filter(g => g.periods.size ||
+        !composer && !words.length && g.id === groupFilter && periodFilter === '*');
+      const columns = composer ? 6 : 8;
+      const row = ({ x, i, name }, periodCell) => '<tr class="bs-catalog-tariff' + (periodCell ? ' bs-tar-period-start' : '') + '" data-i="' + i + '">' + periodCell +
+        (composer ? '' : '<td class="bs-tar-handle">' + grip + '</td>') +
+        '<td><button class="bs-tar-name" type="button" data-a="' + (composer ? 'insert' : 'edit') + '">' + esc(name) + '</button></td>' +
+        '<td class="bs-tar-tag">' + esc(x.k) + '</td>' +
+        '<td class="bs-tar-num">' + (x.p ? rub(x.p) + ' ₽' : '—') + '</td>' +
+        (composer ? '' : '<td class="bs-tar-num">' + countUnitsText(tariffUnits(x)) + '</td>') +
+        '<td class="bs-tar-url" title="' + esc(x.u || '') + '">' + esc((x.u || '—').replace(/^https?:\/\//i, '')) + '</td>' +
+        '<td><div class="bs-tar-row-actions">' + (composer ? '<button class="bs-catalog-secondary" type="button" data-a="insert">Вставить</button>' :
+          '<button type="button" data-a="edit" aria-label="Редактировать ' + esc(x.k) + '" title="Редактировать">✎</button>' +
+          '<button type="button" data-a="delete" aria-label="Удалить ' + esc(x.k) + '" title="Удалить">×</button>') + '</div></td></tr>';
+      scroll.innerHTML = visible.length ? '<table class="bs-tar-table"><thead><tr><th scope="col" class="bs-tar-period-head">Период</th>' +
+        (composer ? '' : '<th class="bs-tar-handle" aria-label="Порядок"></th>') +
+        '<th scope="col">Название в отчёте</th><th scope="col" class="bs-tar-tag">Сокращение</th><th scope="col" class="bs-tar-num bs-tar-price">Цена, ₽</th>' +
+        (composer ? '' : '<th scope="col" class="bs-tar-num bs-tar-units">В счётчик</th>') +
+        '<th scope="col" class="bs-tar-url">Ссылка на оплату</th><th class="bs-tar-actions-head" aria-label="Действия"></th></tr></thead>' +
+        visible.map(g => '<tbody class="bs-tar-subject" data-subject="' + g.id + '" style="--tar-color:' + g.color + '">' +
+          '<tr class="bs-tar-group-row" data-group="' + g.id + '"><th colspan="' + columns + '">' +
           esc(g.name) + (!composer && g.id ? '<button data-a="group-edit" type="button" aria-label="Редактировать группу ' + esc(g.name) + '" title="Редактировать группу">✎</button>' : '') + '</th></tr>' +
-          (!g.rows.length ? '<tr><td colspan="6" class="bs-tar-empty-group">В этой группе пока нет тарифов</td></tr>' : '') +
-          g.rows.map(({ x, i }) => '<tr class="bs-catalog-tariff" data-i="' + i + '" style="--tar-color:' + g.color + '">' + (composer ? '' : '<td>' + grip + '</td>') +
-            '<td><button class="bs-tar-name" type="button" data-a="' + (composer ? 'insert' : 'edit') + '"><b>' + esc(tarName(x)) + '</b><small>' + esc(x.k) + '</small></button></td>' +
-            '<td class="bs-tar-num">' + (x.p ? rub(x.p) + ' ₽' : '—') + '</td>' +
-            (composer ? '' : '<td class="bs-tar-num">' + countUnitsText(tariffUnits(x)) + '</td>') +
-            '<td class="bs-tar-url" title="' + esc(x.u || '') + '">' + esc((x.u || '—').replace(/^https?:\/\//i, '')) + '</td>' +
-            '<td><div class="bs-tar-row-actions">' + (composer ? '<button class="bs-catalog-secondary" type="button" data-a="insert">Вставить</button>' :
-              '<button type="button" data-a="edit" aria-label="Редактировать ' + esc(x.k) + '" title="Редактировать">✎</button>' +
-              '<button type="button" data-a="delete" aria-label="Удалить ' + esc(x.k) + '" title="Удалить">×</button>') + '</div></td></tr>').join('') +
-          '</tbody>').join('') + '</table>' : '<p class="bs-catalog-empty">' + (query || groupFilter !== '*' ? 'По этому запросу ничего не найдено.' :
+          (!g.periods.size ? '<tr><td colspan="' + columns + '" class="bs-tar-empty-group">В этой группе пока нет тарифов</td></tr>' : '') +
+          TAR_PERIODS.filter(p => g.periods.has(p.id)).map(p => {
+            const rows = g.periods.get(p.id);
+            return rows.map((item, i) => row(item, i ? '' : '<th class="bs-tar-period" data-period="' + p.id +
+              '" rowspan="' + rows.length + '">' + p.name + '</th>')).join('');
+          }).join('') + '</tbody>').join('') + '</table>' : '<p class="bs-catalog-empty">' +
+        (query || groupFilter !== '*' || periodFilter !== '*' ? 'По этому запросу ничего не найдено.' :
           composer ? 'В тарифах пока нет ссылок на оплату.' : 'Тарифов пока нет.') + '</p>';
+      scroll.scrollTop = 0;
     };
     const showList = () => {
       editing = null;
@@ -1728,10 +1770,12 @@
       if (isTariff) {
         body.innerHTML = '<div class="bs-catalog-tools"><input class="bs-tar-search" type="search" aria-label="Поиск по тарифам" placeholder="Поиск по тегам и названию">' +
           '<select class="bs-tar-group-filter" aria-label="Фильтр по группе"><option value="*">Все группы</option>' + groupOptions() + '</select>' +
+          '<select class="bs-tar-period-filter" aria-label="Фильтр по периоду"><option value="*">Все периоды</option>' + periodOptions + '</select>' +
           (composer ? '' : '<button class="bs-catalog-secondary" type="button" data-a="groups">Группы</button><button class="bs-catalog-main" type="button" data-a="add">+ Добавить тариф</button>') +
           '</div><div class="bs-tbody"></div>';
         body.querySelector('.bs-tar-search').value = query;
         body.querySelector('.bs-tar-group-filter').value = groupFilter;
+        body.querySelector('.bs-tar-period-filter').value = periodFilter;
         showTable();
         return;
       }
@@ -1784,7 +1828,8 @@
       body.innerHTML = '<form class="bs-catalog-form"><b>' + (index < 0 ? (isTariff ? 'Новый тариф' : 'Новая фраза') : 'Редактирование') + '</b>' +
         '<label>' + (isTariff ? 'Сокращение' : 'Ключ фразы') + '<input name="k" required placeholder="' + (isTariff ? 'мат мес сам' : 'мат отзывы') + '"></label>' +
         (isTariff ? '<label>Название в отчёте<input name="n" placeholder="Соберётся по сокращению"></label>' +
-          '<label>Группа<select name="group"><option value="auto">Автоматически по предмету</option>' + groupOptions() + '</select></label>' +
+          '<div class="bs-catalog-fields"><label>Группа<select name="group"><option value="auto">Автоматически по предмету</option>' + groupOptions() + '</select></label>' +
+          '<label>Период в каталоге<select name="period"><option value="">Автоматически</option>' + periodOptions + '</select></label></div>' +
           '<label>Ссылка на оплату<input name="u" type="url" placeholder="https://…"></label>' +
           '<div class="bs-catalog-fields"><label>Цена, ₽<input name="p" inputmode="decimal"></label>' +
           '<label>Тип продукта<select name="productKind">' + productOptions + '</select></label>' +
@@ -1800,6 +1845,7 @@
           e.value = id === 'auto' || groups.some(g => g.id === id) ? id : '';
           return;
         }
+        if (e.name === 'period') { e.value = index < 0 && periodFilter !== '*' ? periodFilter : TAR_PERIODS.find(p => p.id === x.period)?.id || ''; return; }
         e.value = e.name === 'countUnits' && x.countUnits != null ? countUnitsText(x.countUnits) : x[e.name] ?? '';
       });
       const draft = () => {
@@ -1807,6 +1853,7 @@
         if (isTariff) {
           const choice = form.elements.countSale.value;
           if (data.group === 'auto') data.group = null;
+          data.period ||= null;
           data.countSale = choice === '' ? undefined : choice === 'true';
         }
         return catalogItem(kind, data);
@@ -1890,15 +1937,20 @@
       showTable();
     });
     body.addEventListener('change', ev => {
-      if (!ev.target.matches('.bs-tar-group-filter')) return;
-      groupFilter = ev.target.value;
+      if (ev.target.matches('.bs-tar-group-filter')) groupFilter = ev.target.value;
+      else if (ev.target.matches('.bs-tar-period-filter')) periodFilter = ev.target.value;
+      else return;
       showTable();
     });
-    const move = (from, to, group) => {
-      if (to < 0 || to >= list.length || from === to && tariffGroup(list[from], groups) === group) return;
+    const move = (from, to, group, period) => {
+      const item = { ...list[from] };
+      const groupChanged = tariffGroup(item, groups) !== group, periodChanged = tariffPeriod(item) !== period;
+      if (to < 0 || to >= list.length || from === to && !groupChanged && !periodChanged) return;
+      if (groupChanged) item.group = group;
+      if (periodChanged) item.period = period;
       const next = list.slice();
-      const [item] = next.splice(from, 1);
-      next.splice(to, 0, tariffGroup(item, groups) === group ? item : { ...item, group });
+      next.splice(from, 1);
+      next.splice(to, 0, item);
       if (store(next)) {
         const scroll = body.querySelector('.bs-tbody').scrollTop;
         showList();
@@ -1920,25 +1972,26 @@
     body.addEventListener('dragover', ev => {
       if (!dragged) return;
       ev.preventDefault();
-      const target = ev.target.closest('[data-i], .bs-tar-group-row');
+      const target = ev.target.closest('[data-period], [data-i], .bs-tar-group-row');
       clearDrop();
       if (!target || target === dragged) return;
       const r = target.getBoundingClientRect();
       dropTarget = target;
-      target.classList.add(target.dataset.group != null || ev.clientY >= r.top + r.height / 2 ? 'bs-drop-after' : 'bs-drop-before');
+      target.classList.add(target.dataset.i == null || ev.clientY >= r.top + r.height / 2 ? 'bs-drop-after' : 'bs-drop-before');
     });
     body.addEventListener('drop', ev => {
       if (!dragged) return;
       ev.preventDefault();
       const from = +dragged.dataset.i;
       if (!dropTarget) return finishDrag();
-      const header = dropTarget.dataset.group != null;
-      const group = header ? dropTarget.dataset.group : tariffGroup(list[dropTarget.dataset.i], groups);
-      const first = list.findIndex(x => tariffGroup(x, groups) === group);
-      const to = header ? (first < 0 ? list.length : first) :
-        +dropTarget.dataset.i + Number(dropTarget.classList.contains('bs-drop-after'));
+      const { i, period: periodCell } = dropTarget.dataset;
+      const group = dropTarget.closest('[data-subject]').dataset.subject;
+      const period = periodCell ?? tariffPeriod(list[i ?? from]);
+      const first = list.findIndex(x => tariffGroup(x, groups) === group && tariffPeriod(x) === period);
+      const to = i == null ? (first < 0 ? list.length : first) :
+        +i + Number(dropTarget.classList.contains('bs-drop-after'));
       finishDrag();
-      move(from, to > from ? to - 1 : to, group);
+      move(from, to > from ? to - 1 : to, group, period);
     });
     body.addEventListener('dragleave', ev => { if (!body.contains(ev.relatedTarget)) clearDrop(); });
     body.addEventListener('dragend', finishDrag);
@@ -1955,7 +2008,9 @@
       const from = +ev.target.closest('[data-i]').dataset.i;
       const row = ev.target.closest('[data-i]');
       const neighbor = ev.key === 'ArrowUp' ? row.previousElementSibling : row.nextElementSibling;
-      if (neighbor?.dataset.i != null) move(from, +neighbor.dataset.i, tariffGroup(list[from], groups));
+      if (neighbor?.dataset.i != null && tariffPeriod(list[neighbor.dataset.i]) === tariffPeriod(list[from])) {
+        move(from, +neighbor.dataset.i, tariffGroup(list[from], groups), tariffPeriod(list[from]));
+      }
     });
     showList();
     (isTariff ? body.querySelector('.bs-tar-search') : wrap.querySelector('[data-a="close"]')).focus();
@@ -1982,30 +2037,40 @@
       '.bs-catalog-row button[data-a="delete"]:hover{color:#e04848}.bs-catalog-row .bs-catalog-name{text-align:left;padding:2px 6px;color:var(--bs-text,#222);min-width:0}' +
       '.bs-catalog-name b,.bs-catalog-name span{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}' +
       '.bs-catalog-name span,.bs-catalog-empty,.bs-catalog-preview{color:var(--bs-muted,#888);font-size:12px;margin-top:2px}' +
-      '.bs-tar-table-wrap #bsTar{width:960px}.bs-tar-picker #bsTar{width:820px}.bs-tar-picker .bs-tar-foot{display:none}' +
+      '.bs-tar-table-wrap #bsTar{display:flex;flex-direction:column;width:calc(100vw - 24px);max-width:none;height:calc(100dvh - 24px);padding:12px 14px;border-radius:12px;font-family:inherit}' +
+      '.bs-tar-table-wrap .bs-rep-head,.bs-tar-table-wrap .bs-catalog-tools,.bs-tar-table-wrap .bs-tar-foot{flex:none}' +
+      '.bs-tar-table-wrap .bs-catalog-body{display:flex;flex-direction:column;min-height:0;flex:1}' +
+      '.bs-tar-table-wrap .bs-tbody{max-height:none;min-height:0;overflow:auto;overscroll-behavior:contain}.bs-tar-table-wrap .bs-tbody:has(.bs-tar-table){flex:1}.bs-tar-picker .bs-tar-foot{display:none}' +
+      '.bs-tar-table-wrap .bs-catalog-form{align-self:center;width:min(100%,720px);box-sizing:border-box}' +
       '#bsTarLinkBtn{color:var(--bs-accent,#2878e6)}' +
       '.bs-tar-table-wrap .bs-catalog-tools{gap:8px;flex-wrap:wrap}.bs-tar-table-wrap .bs-catalog-tools b{margin-right:auto}' +
-      '.bs-tar-search,.bs-tar-group-filter{box-sizing:border-box;height:34px;padding:6px 10px;border:1px solid var(--bs-border,#D9E0E7);border-radius:7px;background:var(--bs-panel,#fff);color:var(--bs-text,#222);font:inherit}' +
-      '.bs-tar-search{flex:1 1 185px;min-width:0;max-width:330px;margin-right:auto}.bs-tar-group-filter{max-width:185px}' +
+      '.bs-tar-search,.bs-tar-group-filter,.bs-tar-period-filter{box-sizing:border-box;height:34px;padding:6px 10px;border:1px solid var(--bs-border,#D9E0E7);border-radius:7px;background:var(--bs-panel,#fff);color:var(--bs-text,#222);font:inherit}' +
+      '.bs-tar-search{flex:1 1 185px;min-width:0;max-width:330px;margin-right:auto}.bs-tar-group-filter,.bs-tar-period-filter{max-width:185px}' +
       '#bsTar .bs-catalog-secondary{padding:6px 10px;border:1px solid var(--bs-border,#D9E0E7);border-radius:7px;background:var(--bs-panel,#fff);color:var(--bs-accent,#2878e6)}' +
       '.bs-tar-table-wrap .bs-tbody:has(table){border:1px solid var(--bs-border,#D9E0E7);border-radius:9px}' +
-      '.bs-tar-table{width:100%;min-width:645px;table-layout:fixed;border-spacing:0;font:inherit}.bs-tar-picker .bs-tar-table{min-width:500px}' +
-      '.bs-tar-table thead th{position:sticky;top:0;z-index:2;background:var(--bs-hover,#f3f5f8);color:var(--bs-muted,#636e7b);font-size:12px;font-weight:600;text-align:left}' +
-      '.bs-tar-table th,.bs-tar-table td{padding:7px 10px;border-bottom:1px solid var(--bs-border,#D9E0E7)}' +
-      '.bs-tar-table thead th:first-child{width:22px}.bs-tar-table thead th:nth-child(3){width:76px}.bs-tar-table thead th:nth-child(4){width:66px}.bs-tar-table thead th:nth-child(5){width:22%}.bs-tar-table thead th:last-child{width:58px}' +
-      '.bs-tar-picker .bs-tar-table thead th:first-child{width:auto}.bs-tar-picker .bs-tar-table thead th:nth-child(2){width:76px}.bs-tar-picker .bs-tar-table thead th:nth-child(3){width:28%}.bs-tar-picker .bs-tar-table thead th:last-child{width:77px}' +
-      '.bs-tar-group-row th{background:color-mix(in srgb,var(--tar-color) 11%,var(--bs-panel,#fff));border-left:4px solid var(--tar-color);text-align:left;padding-block:4px}' +
-      '.bs-tar-table td:first-child{border-left:4px solid color-mix(in srgb,var(--tar-color) 42%,var(--bs-panel,#fff))}' +
+      '.bs-tar-table{width:100%;min-width:860px;table-layout:fixed;border-spacing:0;font:inherit}.bs-tar-picker .bs-tar-table{min-width:720px}' +
+      '.bs-tar-table thead th{position:sticky;top:0;z-index:2;background:var(--bs-hover,#f3f5f8);color:var(--bs-muted,#636e7b);font-size:12px;font-weight:600;text-align:left;white-space:nowrap}' +
+      '.bs-tar-table th,.bs-tar-table td{padding:5px 9px;border-bottom:1px solid var(--bs-border,#D9E0E7);border-right:1px solid var(--bs-border,#D9E0E7)}' +
+      '.bs-tar-table tr>:last-child{border-right:0}.bs-tar-table .bs-tar-handle{width:27px;padding-inline:3px;border-right:0}' +
+      '.bs-tar-period-head{width:82px}.bs-tar-price{width:78px}.bs-tar-units{width:70px}.bs-tar-actions-head{width:63px}.bs-tar-picker .bs-tar-actions-head{width:79px}' +
+      '.bs-tar-table thead .bs-tar-tag{width:17%}.bs-tar-table thead .bs-tar-url{width:21%}' +
+      '.bs-tar-group-row th,.bs-tar-period{background:color-mix(in srgb,var(--tar-color) 12%,var(--bs-panel,#fff));border-left:4px solid var(--tar-color);text-align:left}' +
+      '.bs-tar-table .bs-tar-group-row th{padding-block:2px;font-size:14px}.bs-tar-table .bs-tar-period{vertical-align:top;padding-top:7px;font-size:12px}' +
+      '.bs-tar-period-start:not(.bs-tar-group-row+tr)>*{border-top:1px solid var(--bs-border,#D9E0E7)}' +
+      '.bs-catalog-tariff td{background:var(--bs-panel,#fff)}.bs-catalog-tariff:hover td,.bs-catalog-tariff:focus-within td{background:var(--bs-hover,#f5f7fa)}' +
       '.bs-tar-group-row button{margin-left:8px}.bs-tar-group-item{border-left:4px solid var(--tar-color);padding-left:10px}' +
-      '.bs-tar-table button:not(.bs-catalog-secondary){border:0;background:none;color:var(--bs-muted,#888);border-radius:6px;padding:3px 5px;min-height:26px}' +
+      '.bs-tar-table button:not(.bs-catalog-secondary){border:0;background:none;color:var(--bs-muted,#888);border-radius:5px;padding:2px 4px;min-height:24px}' +
       '.bs-tar-table button:hover,.bs-tar-table button:focus-visible,#bsTar .bs-catalog-secondary:hover{background:var(--bs-hover,#f5f7fa)}' +
       '.bs-tar-table button[data-a="delete"]:hover{color:#e04848}.bs-tar-row-actions{display:flex;align-items:center;justify-content:flex-end;gap:4px}' +
-      '#bsTar .bs-tar-table button.bs-tar-name{display:block;width:100%;text-align:left;color:var(--bs-text,#222)}' +
-      '.bs-tar-name b{display:block;overflow-wrap:anywhere}.bs-tar-name small{display:block;color:var(--bs-muted,#636e7b);font-size:12px;margin-top:2px;overflow-wrap:anywhere}' +
-      '.bs-tar-num{white-space:nowrap;font-variant-numeric:tabular-nums}.bs-tar-url{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--bs-muted,#636e7b);font-size:12px}' +
-      '.bs-tar-table .bs-tar-empty-group{border-left:0;color:var(--bs-muted,#636e7b)}.bs-tar-group-fields{display:grid;grid-template-columns:minmax(0,1fr) 70px;gap:12px}' +
+      '#bsTar .bs-tar-table button.bs-tar-name{display:block;width:100%;padding:0;text-align:left;color:var(--bs-text,#222);overflow-wrap:anywhere}' +
+      '.bs-tar-table .bs-tar-num{text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums}' +
+      '.bs-tar-tag,.bs-tar-url{color:var(--bs-muted,#636e7b);font-size:12px;overflow-wrap:anywhere}' +
+      '.bs-tar-table .bs-tar-empty-group{color:var(--bs-muted,#636e7b)}.bs-tar-group-fields{display:grid;grid-template-columns:minmax(0,1fr) 70px;gap:12px}' +
+      '@media(max-width:600px){.bs-tar-table-wrap #bsTar{width:100vw;height:100dvh;padding-inline:8px;border-radius:0}.bs-tar-search{max-width:none}}' +
       '.bs-catalog-form input[type=color]{height:34px;padding:3px;cursor:pointer}' +
       '#bsTar .bs-tar-grip{display:grid;place-items:center;cursor:grab}.bs-tar-grip:active{cursor:grabbing}.bs-tar-grip svg{pointer-events:none}' +
+      '.bs-tar-table .bs-drop-before>*,.bs-tar-table .bs-drop-after>*,.bs-tar-table .bs-tar-period.bs-drop-after{box-shadow:inset 0 2px var(--bs-accent,#3b82f6)}' +
+      '.bs-tar-table .bs-drop-after>*{box-shadow:inset 0 -2px var(--bs-accent,#3b82f6)}' +
       '.bs-dragging{opacity:.45}.bs-drop-before{box-shadow:0 -2px var(--bs-accent,#3b82f6)}.bs-drop-after{box-shadow:0 2px var(--bs-accent,#3b82f6)}' +
       '.bs-tbody{max-height:min(460px,calc(100dvh - 205px));overflow:auto}.bs-catalog-empty{text-align:center;padding:18px 0}' +
       '.bs-catalog-form{display:grid;gap:12px;max-height:calc(100dvh - 150px);overflow:auto;padding:6px 2px}' +

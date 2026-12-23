@@ -222,3 +222,24 @@ test('tariff groups infer the subject and round-trip explicit assignments with c
   assert.equal(tariffGroup(reset, defaults), 'math');
   assert.equal(tariffGroups([{ ...custom, color: 'invalid' }, custom, custom]).length, 1);
 });
+
+test('tariff periods distinguish monthly blocks, full courses, and manual overrides', () => {
+  const { tariffPeriod, catalogImport } = context;
+  const cases = [
+    ['мат полугод кур блок', 'Полугодовой 2027 | Математика | январь', 'month'],
+    ['мат мес кур', 'Годовой курс ЕГЭ | Математика', 'month'],
+    ['мат кур полугод весь', 'Полугодовой 2027 | Математика', 'half'],
+    ['мат год сам', 'Годовой курс ЕГЭ | Математика', 'year'],
+    ['оплата', 'Полугодовой 2027 | Математика | январь', 'month'],
+    ['оплата', 'Полугодовой 2027 | Математика', 'half'],
+    ['оплата', 'Годовой курс ЕГЭ | Математика', 'year'],
+    ['бронь', 'Матклуб 10 класс | Бронь', 'other'],
+  ];
+  for (const [k, n, period] of cases) assert.equal(tariffPeriod({ k, n }), period);
+  const { 0: k, 1: n } = cases[0];
+  const file = item => JSON.stringify({ app: 'bluesales-tariffs', tar: [item] });
+  const configured = catalogImport('tar', file({ k, n, period: 'half' }), []).result;
+  assert.equal(tariffPeriod(configured[0]), 'half');
+  assert.equal(tariffPeriod(catalogImport('tar', file({ k, n }), configured).result[0]), 'half');
+  assert.equal(tariffPeriod(catalogImport('tar', file({ k, n, period: null }), configured).result[0]), 'month');
+});
