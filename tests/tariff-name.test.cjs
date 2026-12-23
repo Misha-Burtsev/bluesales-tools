@@ -201,3 +201,24 @@ test('custom count changes programs while the saved check, amount and sheet payl
   assert.equal(count({ ...sale, countUnits: 3, countSale: false }), 0);
   assert.equal(count({ ...sale, countUnits: 3, cnt: false }), 0);
 });
+
+test('tariff groups infer the subject and round-trip explicit assignments with colors', () => {
+  const { tariffGroup, tariffGroups, catalogImport } = context;
+  const defaults = vm.runInContext('TAR_GROUPS', context);
+  assert.equal(tariffGroup({ k: 'полугод мат кур' }, defaults), 'math');
+  assert.equal(tariffGroup({ k: 'полугод сам', n: 'Русский язык' }, defaults), 'rus');
+  assert.equal(tariffGroup({ k: 'годовой', n: 'Математика + Русский язык' }, defaults), 'combo');
+  assert.equal(tariffGroup({ k: 'мат', group: '' }, defaults), '');
+  const custom = { id: 'club', name: 'Матклуб', color: '#008877' };
+  const file = (tar, groups) => JSON.stringify({ app: 'bluesales-tariffs', tar, groups });
+  const tariff = { k: 'мат', p: '9900' };
+  const imported = catalogImport('tar', file([{ ...tariff, group: custom.id }], [custom]), []);
+  assert.deepEqual(JSON.parse(JSON.stringify(imported.groups)), [custom]);
+  assert.equal(tariffGroup(imported.result[0], [...defaults, ...imported.groups]), custom.id);
+  assert.equal(tariffGroup(imported.result[0], defaults), '');
+  assert.equal(catalogImport('tar', file([tariff]), imported.result).result[0].group, custom.id);
+  const reset = catalogImport('tar', file([{ ...tariff, group: null }]), imported.result).result[0];
+  assert.equal(reset.group, null);
+  assert.equal(tariffGroup(reset, defaults), 'math');
+  assert.equal(tariffGroups([{ ...custom, color: 'invalid' }, custom, custom]).length, 1);
+});
