@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         BlueSales – помощник
 // @namespace    bluesales-sounds
-// @version      1.64.2
+// @version      1.64.3
 // @description  Звуки, избранные смайлики и поиск по ним, переключатель темы, таймер «клиент ждёт», черновики по чатам, поиск по быстрым фразам, предпросмотр чата без прочтения в мессенджере BlueSales.
 // @match        https://bluesales.ru/*
 // @run-at       document-start
@@ -1896,7 +1896,17 @@
   const saleKindField = '<label><span>Тип продукта</span><select data-k="productKind">' + productOptions + '</select></label>';
   // Ручные записи в отчёте считаем как чеки, а у известных оплат берём их долю без веса тарифа.
   const checkCount = (sold, sales) => Math.max(0, r2((+sold || 0) + sales.reduce((a, x) => a + r2(shareX(saleShare(x))) - saleCount(x), 0)));
-  const saleCountField = '<label class="bs-count-sale"><input type="checkbox" data-k="countSale"> <span>Учитывать в количестве продаж</span></label>';
+  const saleCountField = '<label class="bs-count-sale"><span id="bsCountLabel">В счётчик продаж</span>' +
+    '<span class="bs-count-control"><input type="checkbox" role="switch" data-k="countSale" aria-labelledby="bsCountLabel" aria-describedby="bsCountStatus">' +
+    '<i class="bs-sw" aria-hidden="true"></i><span id="bsCountStatus" aria-live="polite"></span></span></label>';
+  function saleCountPaint(box, sale, mine) {
+    const input = box.querySelector('[data-k="countSale"]');
+    const locked = !mine ? 'Добавь себя в МОП' : sale.countUnits === 0 ? 'По тарифу: 0' : '';
+    input.disabled = !!locked;
+    input.checked = !locked && saleCounts(sale);
+    box.querySelector('#bsCountStatus').textContent = locked ||
+      (input.checked ? '+' + r2s(saleCount({ ...sale, cnt: true })) + ' к твоим продажам' : 'Не учитывается');
+  }
   // скидка: число – в рублях, «10%» – процент от цены; итог = цена − скидка, от итога считается отчёт
   function saleDisc(s) {
     const p = +s.price || 0, d = String(s.disc || '').replace(',', '.').trim();
@@ -1988,10 +1998,9 @@
       box.querySelectorAll('[data-g="share"] em').forEach(e => e.classList.toggle('bs-on', +e.dataset.v === x.share));
       prev.value = saleText(x);
       prev.style.height = 'auto'; prev.style.height = prev.scrollHeight + 2 + 'px';
-      inp('countSale').checked = saleCounts(x);
       inp('productKind').value = x.productKind || '';
       const mine = saleMine(x);
-      inp('countSale').disabled = !mine || x.countUnits === 0;
+      saleCountPaint(box, x, mine);
       box.querySelector('.bs-sale-share').hidden = !mine;
       box.querySelector('.bs-sf-pay').hidden = !mine;
       payPaint(box, x, mine);
@@ -3042,7 +3051,7 @@
       '<div class="bs-hedit-2">' + field('price', 'Цена, ₽') + field('disc', 'Скидка', '₽ или 10%') + '</div>' +
       '<label><span>Менеджеры</span>' + saleMopChips(mopChoices) + '</label>' +
       '<label class="bs-sale-share"><span>Доля продажи</span><div class="bs-chips" data-g="share">' + SHARES.map(([v, t]) => '<em data-v="' + v + '">' + t + '</em>').join('') + '</div></label>' +
-      saleKindField + saleCountField + payChips() + field('email', 'Почта') + '<div class="bs-sale-note"></div>' +
+      '<div class="bs-sf-row">' + saleKindField + saleCountField + '</div>' + payChips() + field('email', 'Почта') + '<div class="bs-sale-note"></div>' +
       (x.dlg ? '<a class="bs-hedit-chat" href="/app/messenger/?dialogId=' + encodeURIComponent(x.dlg) + '" target="_blank">Открыть чат ↗</a>' : '') + '</div>' +
       '<div class="bs-rep-btns"><button data-a="del" class="bs-sale-del">Удалить</button><span class="bs-tar-st"></span><button data-a="back">Назад</button><button data-a="save" class="bs-main">Сохранить</button></div></div>';
     document.body.appendChild(wrap);
@@ -3054,10 +3063,8 @@
       box.querySelectorAll('[data-g="mops"] em').forEach(m => m.classList.toggle('bs-on', x.mops.includes(m.dataset.v)));
       box.querySelectorAll('[data-g="share"] em').forEach(m => m.classList.toggle('bs-on', +m.dataset.v === +x.share));
       box.querySelector('.bs-sale-share').hidden = !x.cnt;
-      const count = box.querySelector('[data-k="countSale"]');
-      count.checked = saleCounts(x);
       box.querySelector('[data-k="productKind"]').value = x.productKind || '';
-      count.disabled = !x.cnt || x.countUnits === 0;
+      saleCountPaint(box, x, x.cnt);
       payPaint(box, x, x.cnt);
       premPaint(box, x, old, ymOf(e.d), x.cnt);
       const dB = Math.round((saleCount(x) - saleCount(old)) * 100) / 100, dS = salePart(x) - salePart(old);
@@ -4083,7 +4090,11 @@
       '.bs-sform .bs-rep-btns{position:sticky;bottom:-14px;z-index:1;margin:6px -16px -14px;padding:10px 16px 14px;border-top:1px solid var(--bs-border,#D9E0E7);background:var(--bs-panel,#fff)}.bs-sform .bs-tar-st{margin-right:auto;align-self:center}' +
       '.bs-pay{gap:5px}.bs-pay b{flex-basis:100%;height:0}.bs-pay i{display:flex;align-items:center;min-width:64px;font-style:normal;font-size:11.5px;color:var(--bs-muted,#888)}.bs-pay em{padding:3px 10px;font-size:12px}' +
       '.bs-sale-cols{display:grid;grid-template-columns:1fr 1fr;gap:14px}@media (max-width:700px){.bs-sale-cols{grid-template-columns:1fr}}' +
-      '#bsSale .bs-count-sale{display:flex;flex-direction:row;align-items:center;gap:6px;margin-top:4px;cursor:pointer}#bsSale .bs-count-sale input{margin:0;accent-color:var(--bs-accent,#3b82f6);cursor:pointer}#bsSale .bs-count-sale input:focus-visible{outline:2px solid var(--bs-accent,#3b82f6)}' +
+      '.bs-count-control{position:relative;display:flex;align-items:center;gap:7px;min-height:28px;line-height:1.2}' +
+      '#bsSale .bs-count-control input{position:absolute;inset:0;width:100%;height:100%;margin:0;padding:0;opacity:0;cursor:pointer}' +
+      '.bs-count-control .bs-sw{flex:0 0 26px;margin:0;pointer-events:none}.bs-count-control input:checked+.bs-sw{background:var(--bs-accent,#3b82f6)}' +
+      '.bs-count-control input:checked+.bs-sw::after{left:13px}.bs-count-control input:focus-visible+.bs-sw{outline:2px solid var(--bs-accent,#3b82f6);outline-offset:2px}' +
+      '.bs-count-control input:disabled,.bs-count-control input:disabled+.bs-sw{display:none}' +
       '.bs-sale-form{display:flex;flex-direction:column;gap:7px}' +
       '#bsSale label{display:flex;flex-direction:column;gap:3px;font-size:11.5px;color:var(--bs-muted,#888)}' +
       '#bsSale input,#bsSale select,.bs-sale-form textarea{padding:5px 8px;border:1px solid var(--bs-border,#D9E0E7);border-radius:7px;background:transparent;color:var(--bs-text,#222);font:13px inherit;outline:none;resize:vertical;color-scheme:light dark}' +
