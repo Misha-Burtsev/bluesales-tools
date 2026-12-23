@@ -24,3 +24,32 @@ test('a monthly tariff without an explicit month keeps the automatic month', () 
   assert.equal(context.tarName({ k: 'мат мес кур', n: 'Математика' }), 'Математика | ноябрь');
   assert.equal(context.tarName({ k: 'мат год кур', n: 'Математика' }), 'Математика');
 });
+
+vm.runInContext(section('  const countsByName', '  const TAR_KEY') +
+  section('  const histSale =', '  const histRep =') +
+  section('  const saleShare =', '  // один раз: суммы смен') +
+  section('  function histAddDays(', '  const statsHtml ='), context);
+
+test('booking and higher mathematics default to excluded, with manual tariff overrides', () => {
+  const counts = vm.runInContext('tariffCounts', context);
+  assert.equal(counts({ k: 'бронь' }), false);
+  assert.equal(counts({ k: 'вышка', n: 'Высшая математика' }), false);
+  assert.equal(counts({ k: 'мат мес кур' }), true);
+  assert.equal(counts({ k: 'Доплата за бронь' }), true);
+  assert.equal(counts({ k: 'бронь', countSale: true }), true);
+  assert.equal(counts({ k: 'мат мес кур', countSale: false }), false);
+});
+
+test('a booking in history contributes money while a split top-up contributes to the counter', () => {
+  const history = [];
+  context.histGet = () => history;
+  context.histSave = () => true;
+  context.dmyDate = () => new Date(2026, 11, 23);
+  const booking = { price: 1000, share: 0.5, cnt: true, countSale: false };
+  const topUp = { price: 6000, share: 0.5, cnt: true };
+  const other = { price: 9000, share: 0.5, cnt: false, countSale: true };
+  assert.equal(context.histAddDays([['23.12.2026', [booking, topUp, other]]]), true);
+  assert.equal(history[0].rep.bought, 0.5);
+  assert.equal(history[0].rep.sum, 3500);
+  assert.equal(history[0].sales[0].countSale, false);
+});
