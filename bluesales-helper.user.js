@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         BlueSales – помощник
 // @namespace    bluesales-sounds
-// @version      1.67.0
+// @version      1.67.1
 // @description  Звуки, избранные смайлики и поиск по ним, переключатель темы, таймер «клиент ждёт», черновики по чатам, поиск по быстрым фразам, предпросмотр чата без прочтения в мессенджере BlueSales.
 // @match        https://bluesales.ru/*
 // @run-at       document-start
@@ -1288,7 +1288,7 @@
     document.head.appendChild(st);
   }
   document.addEventListener('DOMContentLoaded', reportInit);
-  // ---------- Тарифы и свои фразы в нижней панели ----------
+  // ---------- Тарифы и свои фразы ----------
   function tarBtnInit() {
     const dock = document.getElementById('bsDock'), before = document.getElementById('bsThemeBtn');
     if (!dock || document.getElementById('bsTarBtn')) return;
@@ -1302,18 +1302,31 @@
       b.addEventListener('click', () => openCatalog(kind));
       dock.insertBefore(b, before);
     });
-    const link = btn('bsTarLinkBtn', 'Вставить ссылку на оплату');
-    link.setAttribute('aria-label', link.title);
-    link.innerHTML = svg('<path d="M10 13a4 4 0 0 0 6 .5l4-4a4 4 0 0 0-5.7-5.7L12 6m0 12-2.3 2.2a4 4 0 0 1-5.7-5.7l4-4a4 4 0 0 1 6 .5"/>');
-    link.addEventListener('mousedown', ev => ev.preventDefault());
-    link.addEventListener('click', () => {
-      const field = document.querySelector('textarea.send_message_textarea'), chat = curDialog();
-      if (!chat || !field || !field.getClientRects().length || field.disabled || field.readOnly) return tarHint('Сначала открой чат клиента');
-      openCatalog('tar', { field, chat, text: field.value, start: field.selectionStart, end: field.selectionEnd });
-    });
-    dock.insertBefore(link, document.getElementById('bsTarBtn'));
   }
   document.addEventListener('DOMContentLoaded', tarBtnInit);
+
+  function tariffComposerField() {
+    const field = document.querySelector('.send_message_box textarea.send_message_textarea');
+    return field && !field.disabled && !field.readOnly && field.getClientRects().length && curDialog() ? field : null;
+  }
+  function placeTariffLink() {
+    const field = tariffComposerField(), existing = document.getElementById('bsTarLinkBtn');
+    if (!field) { existing?.remove(); return; }
+    const box = field.closest('.send_message_box');
+    if (existing && existing.nextElementSibling === box) return;
+    const link = existing || btn('bsTarLinkBtn', 'Вставить ссылку на оплату');
+    if (!existing) {
+      link.setAttribute('aria-label', link.title);
+      link.innerHTML = svg('<path d="M10 13a4 4 0 0 0 6 .5l4-4a4 4 0 0 0-5.7-5.7L12 6m0 12-2.3 2.2a4 4 0 0 1-5.7-5.7l4-4a4 4 0 0 1 6 .5"/>');
+      link.addEventListener('mousedown', ev => ev.preventDefault());
+      link.addEventListener('click', () => {
+        const current = tariffComposerField();
+        if (!current) return;
+        openCatalog('tar', { field: current, chat: curDialog(), text: current.value, start: current.selectionStart, end: current.selectionEnd });
+      });
+    }
+    box.before(link);
+  }
 
   // ---------- Счётчик выставленных ссылок над смайликами ----------
   // «+» после каждой ссылки на оплату – число сразу попадает в отчёт (поле «Выставлено ссылок»).
@@ -1405,12 +1418,12 @@
       '.bs-ring-l>div{border-color:#22a55a}.bs-ring-l .bs-ring-p{background:#22a55a}' +
       '.bs-ring-m{left:-3px;background:var(--bs-panel,#fff);color:var(--bs-muted,#888);border:1px solid var(--bs-border,#D9E0E7)}.bs-ring-m:hover{color:#e04848;border-color:#e04848}';
     document.head.appendChild(st);
-    paintLinks(); placeLinks();
+    paintLinks(); placeLinks(); placeTariffLink();
     document.getElementById('bsEmoToggle')?.addEventListener('click', () => setTimeout(placeLinks));
     document.getElementById('bsEmoLabel')?.addEventListener('click', () => setTimeout(placeLinks));
     addEventListener('resize', placeLinks);
     // панель смайликов сворачивается и появляется – просто переставляем раз в секунду, это дёшево
-    setInterval(() => { placeLinks(); paintLinks(); paintSold(); homeInit(); remMark(); }, 1000);
+    setInterval(() => { placeLinks(); placeTariffLink(); paintLinks(); paintSold(); homeInit(); remMark(); }, 1000);
   }
   document.addEventListener('DOMContentLoaded', linksInit);
 
@@ -1980,8 +1993,9 @@
         }
       } else if (a === 'insert') {
         const { field, chat, text, start, end } = composer;
-        if (chat !== curDialog() || field !== document.querySelector('textarea.send_message_textarea') || field.value !== text ||
-          field.disabled || field.readOnly) { closeTariffs(); return tarHint('Черновик изменился. Открой подбор ссылки ещё раз.'); }
+        if (chat !== curDialog() || field !== tariffComposerField() || field.value !== text) {
+          closeTariffs(); return tarHint('Черновик изменился. Открой подбор ссылки ещё раз.');
+        }
         const before = start && !/\s/.test(text[start - 1]) ? ' ' : '';
         const after = end < text.length && !/\s/.test(text[end]) ? ' ' : '';
         closeTariffs();
@@ -2110,7 +2124,9 @@
       '.bs-tar-table-wrap .bs-catalog-body{display:flex;flex-direction:column;min-height:0;flex:1}' +
       '.bs-tar-table-wrap .bs-tbody{max-height:none;min-height:0;overflow:auto;overscroll-behavior:contain}.bs-tar-table-wrap .bs-tbody:has(.bs-tar-table){flex:1}.bs-tar-picker .bs-tar-foot{display:none}' +
       '.bs-tar-table-wrap .bs-catalog-form{align-self:center;width:min(100%,720px);box-sizing:border-box}' +
-      '#bsTarLinkBtn{color:var(--bs-accent,#2878e6)}' +
+      '#bsTarLinkBtn{align-self:center;width:34px;height:34px;border-radius:9px;color:var(--bs-muted,#7b8490)}' +
+      '#bsTarLinkBtn svg{width:20px;height:20px;pointer-events:none}' +
+      '#bsTarLinkBtn:hover,#bsTarLinkBtn:focus-visible{color:var(--bs-accent,#2878e6);background:var(--bs-hover,#f3f5f8)}' +
       '.bs-tar-table-wrap .bs-catalog-tools{gap:8px;flex-wrap:wrap}.bs-tar-table-wrap .bs-catalog-tools b{margin-right:auto}' +
       '.bs-tar-search,.bs-tar-group-filter,.bs-tar-period-filter{box-sizing:border-box;height:34px;padding:6px 10px;border:1px solid var(--bs-border,#D9E0E7);border-radius:7px;background:var(--bs-panel,#fff);color:var(--bs-text,#222);font:inherit}' +
       '.bs-tar-search{flex:1 1 185px;min-width:0;max-width:330px;margin-right:auto}.bs-tar-group-filter,.bs-tar-period-filter{max-width:185px}' +
