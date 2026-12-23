@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         BlueSales – помощник
 // @namespace    bluesales-sounds
-// @version      1.63.10
+// @version      1.63.11
 // @description  Звуки, избранные смайлики и поиск по ним, переключатель темы, таймер «клиент ждёт», черновики по чатам, поиск по быстрым фразам, предпросмотр чата без прочтения в мессенджере BlueSales.
 // @match        https://bluesales.ru/*
 // @run-at       document-start
@@ -2924,7 +2924,7 @@
         const f = find(row);
         if (!f) return paintBody();
         t.disabled = true; t.textContent = t.dataset.si ? '…' : 'Исправляю…';
-        return sheetFix(f.i, f.h[f.i].end, t.dataset.si ? +t.dataset.si : null).then(st => { const ok = !st.err.length && !st.gone; tarHint((ok ? '✓ ' : '') + 'Таблица: ' + fixMsg(st), ok); paintBody(); })
+        return sheetFix(f.i, f.h[f.i].end, t.dataset.si ? +t.dataset.si : null).then(st => { const ok = !st.err.length && !st.gone; tarHint((ok ? '✓ ' : '') + 'Таблица: ' + fixMsg(st), ok); if (st.fix) autoCheck(); else paintBody(); })
           .catch(err => { tarHint('Исправить не вышло: ' + err.message); paintBody(); });
       }
       if (a === 'sheetchk') {
@@ -3044,7 +3044,7 @@
       const dB = Math.round((saleCount(x) - saleCount(old)) * 100) / 100, dS = salePart(x) - salePart(old);
       note.textContent = (x.cnt ? 'Твоя: ' + rub(saleTotal(x)) + ' ₽' + (shareHow(x.share) || ' × 1') + ' = ' + rub(salePart(x)) + ' ₽' : 'Не твоя – в «Продано» и сумму не идёт') +
         (dB || dS ? ' · смена: продано ' + (dB >= 0 ? '+' : '') + r2s(dB) + ', сумма ' + (dS >= 0 ? '+' : '−') + rub(Math.abs(dS)) + ' ₽' : '') +
-        (x.sh ? ' · уже в таблице: сумму, почту и число менеджеров там поправишь кнопкой «↻ табл.»' : '');
+        (x.sh ? ' · уже в таблице: тип продукта, оплату, сумму, почту и число менеджеров там поправишь кнопкой «↻ табл.»' : '');
     };
     paint();
     box.addEventListener('input', ev => { const k = ev.target.dataset.k; if (k) { x[k] = k === 'countSale' ? ev.target.checked : ev.target.value; paint(); } });
@@ -3201,13 +3201,13 @@
   // в таблицу идут только продажи с моей долей
   const toSheet = x => x.cnt !== false && saleShare(x) > 0;
   // у продажи на «Сегодня»: уже в таблице – отметка, нет – кнопка; пустые (без ФИО и почты) не шлём
-  const curSh = x => !sheetUrl() || !toSheet(x) ? '' : x.sh ? (shBad(x) ? '<small class="bs-sales-sh bad" title="В таблице записано не то, что тут (сумма, почта или МОП). Исправить можно в «Истории» после закрытия смены">≠ в таблице</small>' :
+  const curSh = x => !sheetUrl() || !toSheet(x) ? '' : x.sh ? (shBad(x) ? '<small class="bs-sales-sh bad" title="В таблице записано не то, что тут (тип продукта, оплата, сумма, почта или МОП). Исправить можно в «Истории» после закрытия смены">≠ в таблице</small>' :
     '<small class="bs-sales-sh ok" title="Эта продажа уже есть в Google Таблице">✓ в таблице</small>') : '<button data-a="sh1" class="bs-sales-sh" title="Отправить эту продажу в Google Таблицу">+ в таблицу</button>';
   const curShN = list => sheetUrl() ? list.filter(x => toSheet(x) && !x.sh && saleDone(x)).length : 0;
   // менеджеров для таблицы – из доли (0.5 → 2)
   const saleMops = x => Math.max(1, Math.round(1 / (+x.share || 1)));
-  // shT – что стоит в строке таблицы (по последней сверке/отправке): {sum, email, mops}. Чем отличается от продажи
-  const shDiff = x => {
+  // shT – значения строки таблицы после последней сверки или отправки.
+  const shDetailsDiff = x => {
     const t = x.sh && x.shT;
     if (!t) return [];
     const mail = (x.email || '').trim();
@@ -3215,11 +3215,23 @@
       t.email.toLowerCase() !== mail.toLowerCase() && 'почта ' + (t.email || 'пусто') + ' → ' + (mail || 'пусто'),
       t.mops !== saleMops(x) && 'менеджеров ' + t.mops + ' → ' + saleMops(x)].filter(Boolean);
   };
+  const shTypeDiff = x => {
+    const t = x.sh && x.shT;
+    if (!t) return [];
+    const kind = saleKind(x), pay = salePay(x);
+    if (kind !== 'Бронь' && kind !== 'Высшая' && x.pay !== pay) return [];
+    return [
+      t.kind != null && t.kind !== kind && 'тип продукта (B) ' + (t.kind || 'пусто') + ' → ' + kind,
+      t.pay != null && t.pay !== pay && 'тип оплаты (F) ' + (t.pay || 'пусто') + ' → ' + pay,
+    ].filter(Boolean);
+  };
+  const shDiff = x => shDetailsDiff(x).concat(shTypeDiff(x));
   const shBad = x => shDiff(x).length > 0;
   // найденная в таблице строка: отметка ✓ и что в ней записано (старый скрипт этого не отдаёт)
-  const shTab = r => r.sum != null ? { sum: +r.sum || 0, email: String(r.email || '').trim(), mops: +r.mops || 0 } : null;
+  const shTab = r => r.sum != null ? { sum: +r.sum || 0, email: String(r.email || '').trim(), mops: +r.mops || 0,
+    kind: typeof r.kind === 'string' ? r.kind.trim() : undefined, pay: typeof r.pay === 'string' ? r.pay.trim() : undefined } : null;
   const shHere = (x, r) => { x.sh = 1; delete x.shAlso; delete x.shM; const t = shTab(r); if (t) x.shT = t; };
-  const shSent = x => ({ sum: saleTotal(x), email: (x.email || '').trim(), mops: saleMops(x) });
+  const shSent = x => ({ sum: saleTotal(x), email: (x.email || '').trim(), mops: saleMops(x), kind: saleKind(x), pay: salePay(x) });
   const sheetSale = (d, x) => ({
     d, dlg: x.dlg, name: x.name, kind: saleKind(x), pay: salePay(x), sum: saleTotal(x), email: (x.email || '').trim(),
     mops: saleMops(x), link: 'https://bluesales.ru/app/messenger/?dialogId=' + x.dlg,
@@ -3369,14 +3381,15 @@
     if (!t || !t.rows) return res;
     const ms = new Set((t.months || []).filter(m => m.sheet).map(m => m.y * 100 + m.m)), h = histGet(), current = salesGet(), items = [], today = ddmm(new Date());
     // pair – по ключу «номер смены:номер продажи» (у сегодняшних – «now:номер»)
-    h.forEach((e, hi) => { const ym = ymOf(e.d); if (ms.has(ym)) e.sales.forEach((x, si) => { if (toSheet(x)) items.push({ x, ym, k: hi + ':' + si }); }); });
+    h.forEach((e, hi) => { const ym = ymOf(e.d); if (ms.has(ym)) e.sales.forEach((x, si) => { if (toSheet(x)) items.push({ x, ym, d: e.d, k: hi + ':' + si }); }); });
     // сегодняшние ещё не отправлены, но если строку уже вписали руками – она не «только в таблице»
-    if (ms.has(ymOf(today))) current.forEach((x, si) => { if (toSheet(x)) items.push({ x, ym: ymOf(today), now: 1, k: 'now:' + si }); });
+    if (ms.has(ymOf(today))) current.forEach((x, si) => { if (toSheet(x)) items.push({ x, ym: ymOf(today), d: today, now: 1, k: 'now:' + si }); });
     const used = new Set();
     shOrder(items, o => o.x).forEach(o => {
       const c = t.rows.filter(r => !used.has(r) && r.ym === o.ym && r.dlg === String(o.x.dlg || ''));
       const was = o.x.sh && o.x.shT ? o.x.shT.sum : null;
-      const r = (was != null && c.find(r => r.sum === was)) || c.find(r => r.sum === saleTotal(o.x));
+      const match = rows => (was != null && rows.find(r => r.sum === was)) || rows.find(r => r.sum === saleTotal(o.x));
+      const r = match(c.filter(r => r.d === o.d)) || match(c);
       if (r) { used.add(r); res.pair.set(o.k, r); }
     });
     res.only = t.rows.filter(r => !used.has(r));
@@ -3412,7 +3425,7 @@
   }
   function histCurrentSheetLabel(status) {
     if (status === 'miss') return '<b class="bs-hist-sh bs-warn" title="Этой продажи нет в Google Таблице. Отправить её можно на вкладке «Сегодня»">нет в табл.</b>';
-    if (status === 'bad') return '<b class="bs-hist-sh bs-warn" title="В таблице записана другая сумма, почта или доля менеджеров">≠ табл.</b>';
+    if (status === 'bad') return '<b class="bs-hist-sh bs-warn" title="В таблице записан другой тип продукта, оплата, сумма, почта или доля менеджеров">≠ табл.</b>';
     return status === 'ok' ? '<b class="bs-hist-sh" title="Эта продажа есть в Google Таблице">✓ табл.</b>' : '';
   }
   // маленькие иконки линией – вместо смайликов
@@ -3458,7 +3471,7 @@
         '<span>' + rub(r.sum) + ' ₽ · ' + frac(shareFor(r.mops || 1)) + '</span>' +
         (add ? '<button data-a="tabadd" data-r="' + esc(r.sheet + ':' + r.row) + '" class="bs-hist-sh bs-warn" title="Добавить эту оплату продажей в смену ' + e.d + '">+ сюда</button>' : '<b class="bs-hist-sh" title="Добавишь, когда закроешь смену">табл.</b>') + '<s class="bs-hist-sgap"></s></div>').join('');
   }
-  // сумма, почта и число менеджеров в таблице – как в продаже (поправили в помощнике после отправки). only – одна продажа.
+  // Исправляем уже найденную строку. only – одна продажа.
   // Шлём всю смену в том же порядке, что и сверка, – тогда каждой продаже достаётся её строка
   async function sheetFix(hi, end, only) {
     const e = histGet()[hi];
@@ -3467,7 +3480,20 @@
     const want = i => shBad(e.sales[i]) && (only == null || i === only);
     const st = { n: all.filter(want).length, fix: 0, gone: 0, err: [] };
     if (!st.n) return st;
-    const j = await sheetPost({ fix: all.map(i => Object.assign(sheetSale(e.d, e.sales[i]), want(i) ? { fix: 1 } : {})) });
+    let fixesType = false;
+    const rows = all.map(i => {
+      const x = e.sales[i], row = sheetSale(e.d, x);
+      if (!want(i)) return row;
+      row.fix = 1;
+      if (shTypeDiff(x).length) {
+        fixesType = true;
+        row.fixType = true;
+        row.fixDetails = shDetailsDiff(x).length > 0;
+      }
+      return row;
+    });
+    // Старое развёртывание не должно ответить «исправлено», записав только сумму и почту.
+    const j = await sheetPost(fixesType ? { fixTypes: rows } : { fix: rows });
     if (!Array.isArray(j.res) || j.res.length !== all.length) throw new Error('обнови код скрипта в таблице («Таблицы» → «Скопировать код», потом Новая версия развёртывания)');
     const h = histGet(), e2 = h[hi];
     if (!e2 || String(e2.end) !== String(end)) throw new Error('смена изменилась – открой историю заново');
@@ -3491,7 +3517,7 @@
     st.nosheet && st.nosheet + ' – отметки оставил как были',
     st.err.length && 'не вышло ' + st.err.length + ': ' + st.err.join('; '), st.gone + st.miss > 0 && 'чего нет – отправь кнопкой «+ в табл.» или «Отправить»',
     st.also && '⚠ у ' + st.also + ' человек в таблице уже есть оплата – перепроверь',
-    st.mops && '⚠ у ' + st.mops + ' продаж в таблице записано не то, что в помощнике (сумма, почта или менеджеры) – нажми «↻ табл.» или «Исправить»'].filter(Boolean).join(' · ');
+    st.mops && '⚠ у ' + st.mops + ' продаж в таблице записано не то, что в помощнике (тип продукта, оплата, сумма, почта или менеджеры) – нажми «↻ табл.» или «Исправить»'].filter(Boolean).join(' · ');
   const sheetMsg = st => !st.n ? 'новых продаж для таблицы нет' :
     [st.add && 'добавлено ' + st.add + (st.rows.length ? ' (' + st.rows.join('; ') + ')' : ''), st.dup && 'уже были в таблице ' + st.dup, st.skip && 'не отправил ' + st.skip + ' – перепроверь', st.late && '⚠ у ' + st.late + ' человек в таблице теперь несколько оплат – перепроверь', st.err.length && 'не вышло ' + st.err.length + ': ' + st.err.join('; ')].filter(Boolean).join(' · ');
   // низ раскрытой смены: сколько продаж уже в таблице – чипом (нажал – сверить), и кнопки «Исправить» / «Отправить»
@@ -3503,7 +3529,7 @@
     const tip = (done === xs.length ? 'Все продажи смены есть в таблице' : 'В таблице ' + done + ' из ' + xs.length) + (bad ? '. У ' + bad + ' там записано не то, что тут' : '') +
       (err ? '. Не сверилась: ' + err : '') + '. Нажми – сверить эту смену с таблицей';
     return ['<button data-a="sheetchk" class="bs-chip" data-st="' + (err ? 'err' : bad || done < xs.length ? 'warn' : 'ok') + '" title="' + esc(tip) + '">таблица ' + done + '/' + xs.length + '</button>',
-      (bad ? '<button data-a="sheetfix" title="Записать в таблицу сумму, почту и число менеджеров как в продажах">Исправить' + (bad > 1 ? ' ' + bad : '') + '</button>' : '') +
+      (bad ? '<button data-a="sheetfix" title="Записать в таблицу исправления из продаж">Исправить' + (bad > 1 ? ' ' + bad : '') + '</button>' : '') +
       (done < xs.length ? '<button data-a="sheet" title="Отправить все продажи без отметки">Отправить' + (xs.length - done > 1 ? ' ' + (xs.length - done) : '') + '</button>' : '')];
   }
   // низ раскрытой смены одной строкой: моя / не моя, чипы таблиц, действия; «Перенести» раскрывает поле даты
