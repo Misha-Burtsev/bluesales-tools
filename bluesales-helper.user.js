@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         BlueSales – помощник
 // @namespace    bluesales-sounds
-// @version      1.63.8
+// @version      1.63.9
 // @description  Звуки, избранные смайлики и поиск по ним, переключатель темы, таймер «клиент ждёт», черновики по чатам, поиск по быстрым фразам, предпросмотр чата без прочтения в мессенджере BlueSales.
 // @match        https://bluesales.ru/*
 // @run-at       document-start
@@ -1436,7 +1436,9 @@
   // Ссылки хранятся только в этом браузере (localStorage bsTariffs), в репозиторий не попадают.
   // Строка тарифа: «слова | ссылка | цена». Слова и сокращение сводятся к одним меткам:
   // Явный выбор важнее названия. «мес» — обычный месячный тариф.
-  const countsByName = name => /доплат/i.test(name) || !/(?:^|[^а-яё])брон[а-яё]*|высш[а-яё]*(?:\s+мат[а-яё]*)?(?=$|[^а-яё])/i.test(name);
+  const nonCountTariff = /(?:^|[^а-яё])(?:брон[а-яё]*|высш[а-яё]*(?:\s+мат[а-яё]*)?)(?=$|[^а-яё])/i;
+  const topUpTariff = /доплат/i;
+  const countsByName = name => topUpTariff.test(name) || !nonCountTariff.test(name);
   const tariffCounts = t => t.countSale ?? countsByName([t.k, t.n].join(' '));
   const TAR_KEY = 'bsTariffs';
   const TAR_WORDS = [['мат', ['мат', 'проф']], ['баз', ['баз']], ['рус', ['рус']], ['комбо', ['комб']],
@@ -3834,8 +3836,13 @@
       let inQ = false;
       const quoted = lines.map(l => { const was = inQ || /^["«“]/.test(l); inQ = was && !/["»”]$/.test(l.length > 1 || !inQ ? l : ''); return was; });
       const skip = i => i === iSum || i === iMop || i === iSrc || quoted[i];
-      const iFio = x.name && fioIn(x.name) ? iSum : lines.findIndex((l, i) => !skip(i) && fioIn(l));
-      if (iFio >= 0) x.fio = iFio === iSum ? fioIn(x.name) : fioIn(lines[iFio]);
+      // «Матклуб, 10 класс | Бронь» легко принять за ФИО по первому слову.
+      const iProduct = lines.findIndex((l, i) => !skip(i) && (iSrc < 0 || i < iSrc) &&
+        !isInfo(l) && (nonCountTariff.test(l) || topUpTariff.test(l)));
+      const inlineFio = x.name && !nonCountTariff.test(x.name) && !topUpTariff.test(x.name) && fioIn(x.name);
+      const iFio = inlineFio ? iSum : lines.findIndex((l, i) => !skip(i) && i !== iProduct && fioIn(l));
+      if (iFio >= 0) x.fio = inlineFio || fioIn(lines[iFio]);
+      if (iProduct >= 0 && !(nonCountTariff.test(x.name) || topUpTariff.test(x.name))) x.name = lines[iProduct];
       if (iSrc >= 0) x.src = lines[iSrc].replace(/^(источник|ист)\S*\s*[:-]?\s*/i, '');
       if (!x.name) {
         const iName = lines.findIndex((l, i) => i !== iSum && i !== iMop && i !== iFio && (iSrc < 0 || i < iSrc) && !isInfo(l));
@@ -3905,9 +3912,10 @@
         // клик по строке («всё-таки добавить») – отдельная продажа, ничего не дописываем
         const twin = x.bad || forced ? null : have.find(s => impSame(s, x));
         Object.assign(x, { k, mine: !x.bad && x.mops.includes(me), dup: !!twin, twin: !!twin, fill: twin ? impFill(twin, x, !td) : [], seen: '', warn: '' });
-        if (x.bad || twin) return x;
+        if (x.bad) return x;
         const matches = tars.filter(t => [t.k, tarName(t)].some(n => norm(n) === norm(x.name)));
-        x.countSale = matches.length === 1 ? tariffCounts(matches[0]) : countsByName(x.name);
+        x.countSale = twin ? twin.countSale !== false : matches.length === 1 ? tariffCounts(matches[0]) : countsByName(x.name);
+        if (twin) return x;
         // та же оплата уже внесена – скорее всего, в ТГ продублировали (ежемесячных оплат у нас нет)
         const same = prior.find(o => samePerson(o.s, x) && String(o.s.price) === x.price);
         if (same) { x.seen = 'уже есть ' + paid(same); x.dup = !forced; return x; }
@@ -3919,7 +3927,7 @@
       const ok = found.filter(x => !x.bad && !x.dup), my = ok.filter(x => x.mine), fills = found.filter(x => x.fill.length);
       out.innerHTML = found.length ? found.map(x =>
         '<div class="bs-imp-row' + (!x.bad && !x.dup ? '' : ' bs-off') + '"' + (x.seen || x.twin ? ' data-k="' + esc(x.k) + '" title="' + (x.dup ? 'Если это другая оплата – нажми, добавлю отдельно' : 'Нажми, чтобы не добавлять') + '"' : '') + '><b>' + esc(x.fio || 'чат ' + x.dlg) + x.mops.map(m => '<s class="bs-mop" data-m="' + esc(m) + '">' + esc(m) + '</s>').join('') + '</b>' +
-        '<em>' + (x.price ? rub(saleTotal(x)) + ' ₽' : '?') + ' · ' + (x.mine && x.countSale !== false ? String(shareFor(x.mops.length)).replace('.', ',') : '0') + '</em><span>' + esc(x.name) + '</span>' +
+        '<em>' + (x.price ? rub(saleTotal(x)) + ' ₽' : '?') + ' · в счётчик ' + (x.mine && x.countSale !== false ? r2s(shareFor(x.mops.length)) : '0') + '</em><span>' + esc(x.name) + '</span>' +
         '<u' + (x.warn || x.seen ? ' class="bs-warn"' : '') + '>' + (x.bad ? x.bad + ' – пропущу' : x.seen ? x.seen + (x.dup ? ' – повтор, пропущу' : ' – добавлю ещё раз') : x.fill.length ? 'уже в списке – допишу ' + x.fill.map(k => IMP_FILL[k]).join(', ') + ' (другая оплата – нажми)' : x.dup ? 'уже в списке (другая оплата – нажми)' : [x.warn, !x.mine && 'не твоя – без учёта в сумме'].filter(Boolean).join(' · ')) + '</u></div>').join('')
         : (ta.value.trim() ? '<div class="bs-tar-help">Продаж не нашёл – в тексте должна быть ссылка на чат BlueSales.</div>' : '');
       btn.disabled = !ok.length && !fills.length;
