@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         BlueSales – помощник
 // @namespace    bluesales-sounds
-// @version      1.63.9
+// @version      1.63.10
 // @description  Звуки, избранные смайлики и поиск по ним, переключатель темы, таймер «клиент ждёт», черновики по чатам, поиск по быстрым фразам, предпросмотр чата без прочтения в мессенджере BlueSales.
 // @match        https://bluesales.ru/*
 // @run-at       document-start
@@ -1436,9 +1436,11 @@
   // Ссылки хранятся только в этом браузере (localStorage bsTariffs), в репозиторий не попадают.
   // Строка тарифа: «слова | ссылка | цена». Слова и сокращение сводятся к одним меткам:
   // Явный выбор важнее названия. «мес» — обычный месячный тариф.
-  const nonCountTariff = /(?:^|[^а-яё])(?:брон[а-яё]*|высш[а-яё]*(?:\s+мат[а-яё]*)?)(?=$|[^а-яё])/i;
+  const bookingTariff = /(?:^|[^а-яё])брон[а-яё]*/i;
+  const higherMathTariff = /(?:^|[^а-яё])(?:высш[а-яё]*|вышмат[а-яё]*|мат(?:ематический)?[ .-]*анализ[а-яё]*)(?=$|[^а-яё])/i;
   const topUpTariff = /доплат/i;
-  const countsByName = name => topUpTariff.test(name) || !nonCountTariff.test(name);
+  const isSpecialTariff = name => bookingTariff.test(name) || higherMathTariff.test(name) || topUpTariff.test(name);
+  const countsByName = name => topUpTariff.test(name) || !(bookingTariff.test(name) || higherMathTariff.test(name));
   const tariffCounts = t => t.countSale ?? countsByName([t.k, t.n].join(' '));
   const TAR_KEY = 'bsTariffs';
   const TAR_WORDS = [['мат', ['мат', 'проф']], ['баз', ['баз']], ['рус', ['рус']], ['комбо', ['комб']],
@@ -3094,9 +3096,19 @@
     ['Доплата на лучш тариф (месяц)', 'Доплата мес.'], ['Доплата на лучш тариф (год)', 'Доплата год'],
     ['ВЫЧЕТ ЛШ: 1 предмет куратор', 'Вычет ЛШ 1 кур.'], ['ВЫЧЕТ ЛШ: 1 предмет самоподготовка', 'Вычет ЛШ 1 сам.'],
     ['ВЫЧЕТ ЛШ: комбо куратор', 'Вычет ЛШ комбо кур.'], ['ВЫЧЕТ ЛШ: комбо самоподготовка', 'Вычет ЛШ комбо сам.']];
-  const payGuess = x => /высш/i.test(x.name) ? PAYS[2][0] : /летн/i.test(x.name) ? PAYS[3][0] : saleTotal(x) >= 15000 ? PAYS[1][0] : PAYS[0][0];
+  function payGuess(x) {
+    if (bookingTariff.test(x.name) && !topUpTariff.test(x.name)) return 'Бронь';
+    if (higherMathTariff.test(x.name)) return 'Высшая математика';
+    if (/летн/i.test(x.name)) return 'Летняя школа';
+    return saleTotal(x) >= 15000 ? 'Год' : 'Месяц';
+  }
   const salePay = x => PAYS.some(p => p[0] === x.pay) ? x.pay : payGuess(x);
-  const saleKind = x => /высш/i.test(x.name) ? 'Высшая' : /комбо|математика \+ русский/i.test(x.name) ? 'Комбо' : '1 предмет';
+  function saleKind(x) {
+    const pay = salePay(x);
+    if (pay === 'Бронь') return 'Бронь';
+    if (pay === 'Высшая математика') return 'Высшая';
+    return /комбо|математика \+ русский/i.test(x.name) ? 'Комбо' : '1 предмет';
+  }
   const PAY_GR = { 5: 'Доплата', 7: 'Вычет ЛШ' };
   const payChips = () => '<label class="bs-sale-pay"><span>Оплата <small>(для таблицы и премии)</small></span><div class="bs-chips bs-pay" data-g="pay">' +
     PAYS.map(([v, t], i) => (PAY_GR[i] ? '<b></b><i>' + PAY_GR[i] + '</i>' : '') + '<em data-v="' + v + '" title="' + v + '">' + t.replace(/^(Доплата|Вычет ЛШ) /, '') + '</em>').join('') + '</div></label>' +
@@ -3838,11 +3850,11 @@
       const skip = i => i === iSum || i === iMop || i === iSrc || quoted[i];
       // «Матклуб, 10 класс | Бронь» легко принять за ФИО по первому слову.
       const iProduct = lines.findIndex((l, i) => !skip(i) && (iSrc < 0 || i < iSrc) &&
-        !isInfo(l) && (nonCountTariff.test(l) || topUpTariff.test(l)));
-      const inlineFio = x.name && !nonCountTariff.test(x.name) && !topUpTariff.test(x.name) && fioIn(x.name);
+        !isInfo(l) && isSpecialTariff(l));
+      const inlineFio = x.name && !isSpecialTariff(x.name) && fioIn(x.name);
       const iFio = inlineFio ? iSum : lines.findIndex((l, i) => !skip(i) && i !== iProduct && fioIn(l));
       if (iFio >= 0) x.fio = inlineFio || fioIn(lines[iFio]);
-      if (iProduct >= 0 && !(nonCountTariff.test(x.name) || topUpTariff.test(x.name))) x.name = lines[iProduct];
+      if (iProduct >= 0 && !isSpecialTariff(x.name)) x.name = lines[iProduct];
       if (iSrc >= 0) x.src = lines[iSrc].replace(/^(источник|ист)\S*\s*[:-]?\s*/i, '');
       if (!x.name) {
         const iName = lines.findIndex((l, i) => i !== iSum && i !== iMop && i !== iFio && (iSrc < 0 || i < iSrc) && !isInfo(l));

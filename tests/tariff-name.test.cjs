@@ -25,7 +25,7 @@ test('a monthly tariff without an explicit month keeps the automatic month', () 
   assert.equal(context.tarName({ k: 'мат год кур', n: 'Математика' }), 'Математика');
 });
 
-vm.runInContext(section('  const nonCountTariff', '  const TAR_KEY') +
+vm.runInContext(section('  const bookingTariff', '  const TAR_KEY') +
   section('  const histSale =', '  const histRep =') +
   section('  const saleShare =', '  // один раз: суммы смен') +
   section('  function histAddDays(', '  const statsHtml ='), context);
@@ -76,4 +76,27 @@ test('Telegram import keeps a marked booking title and uses the amount paid, not
   const [topUp] = context.parseSales(report.replace('| Бронь', '| Доплата за бронь'));
   assert.match(topUp.name, /Доплата за бронь/);
   assert.equal(counts(topUp.name), true);
+});
+
+
+vm.runInContext(section('  const PAYS =', '  const PAY_GR =') +
+  section('  const saleMops =', '  // shT') +
+  section('  const sheetSale =', '  async function sheetPost'), context);
+
+test('transfer sends the booking and higher maths dropdown values and keeps the paid amount', () => {
+  const payload = vm.runInContext('sheetSale', context);
+  const counts = vm.runInContext('countsByName', context);
+  for (const [name, kind, pay, price] of [
+    ['Матклуб, 10 класс | Бронь', 'Бронь', 'Бронь', 1000],
+    ['Высшмат. Математический анализ III', 'Высшая', 'Высшая математика', 7900],
+    ['мат анализ 1 часть', 'Высшая', 'Высшая математика', 7900],
+    ['Доплата за бронь', '1 предмет', 'Месяц', 8900],
+    ['Комбо | ЕГЭ', 'Комбо', 'Месяц', 11490],
+  ]) {
+    const row = payload('22.12.2026', { name, price, share: 0.5 });
+    assert.deepEqual([row.kind, row.pay, row.sum, row.mops], [kind, pay, price, 2]);
+    if (kind === 'Бронь' || kind === 'Высшая') assert.equal(counts(name), false);
+  }
+  const explicit = payload('22.12.2026', { name: 'Матклуб', pay: 'Бронь', price: 1000, share: 0.5 });
+  assert.deepEqual([explicit.kind, explicit.pay], ['Бронь', 'Бронь']);
 });
