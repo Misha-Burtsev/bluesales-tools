@@ -8,7 +8,8 @@ const source = fs.readFileSync(path.join(__dirname, '../bluesales-helper.user.js
 const section = (start, end) => source.slice(source.indexOf(start), source.indexOf(end, source.indexOf(start)));
 const context = vm.createContext({
   Date: class { getMonth() { return 10; } },
-  norm: text => text.toLowerCase()
+  norm: text => String(text || '').toLowerCase(),
+  r2: x => Math.round(x * 100) / 100
 });
 vm.runInContext(section('  const TAR_WORDS =', '  function tarFind(') +
   section('  const MONTHS =', '\n') +
@@ -27,6 +28,7 @@ test('a monthly tariff without an explicit month keeps the automatic month', () 
 
 vm.runInContext(section('  const bookingTariff', '  const TAR_KEY') +
   section('  const histSale =', '  const histRep =') +
+  section('  const PAYS =', '  const PAY_GR =') +
   section('  const saleShare =', '  // один раз: суммы смен') +
   section('  function histAddDays(', '  const statsHtml ='), context);
 
@@ -66,7 +68,7 @@ test('Telegram import keeps a marked booking title and uses the amount paid, not
     'Иван Петров',
   ].join('\n');
   const [booking] = context.parseSales(report);
-  const counts = vm.runInContext('countsByName', context);
+  const counts = vm.runInContext('name => defaultCount(kindByName(name))', context);
   assert.equal(booking.bad, '');
   assert.equal(booking.name, 'Матклуб, 10 класс | Бронь');
   assert.equal(booking.fio, 'Иван Петров');
@@ -79,13 +81,12 @@ test('Telegram import keeps a marked booking title and uses the amount paid, not
 });
 
 
-vm.runInContext(section('  const PAYS =', '  const PAY_GR =') +
-  section('  const saleMops =', '  // shT') +
+vm.runInContext(section('  const saleMops =', '  // shT') +
   section('  const sheetSale =', '  async function sheetPost'), context);
 
 test('transfer sends the booking and higher maths dropdown values and keeps the paid amount', () => {
   const payload = vm.runInContext('sheetSale', context);
-  const counts = vm.runInContext('countsByName', context);
+  const counts = vm.runInContext('name => defaultCount(kindByName(name))', context);
   for (const [name, kind, pay, price] of [
     ['Матклуб, 10 класс | Бронь', 'Бронь', 'Бронь', 1000],
     ['Высшмат. Математический анализ III', 'Высшая', 'Высшая математика', 7900],
@@ -99,4 +100,67 @@ test('transfer sends the booking and higher maths dropdown values and keeps the 
   }
   const explicit = payload('22.12.2026', { name: 'Матклуб', pay: 'Бронь', price: 1000, share: 0.5 });
   assert.deepEqual([explicit.kind, explicit.pay], ['Бронь', 'Бронь']);
+});
+
+test('a combo counts the two programs by manager share but carries one payment into the sheet', () => {
+  const run = code => vm.runInContext(code, context);
+  const combo = { name: 'Комплект с куратором', productKind: 'Комбо', price: 11490, dlg: '42' };
+  const saleCount = run('saleCount'), salePart = run('salePart'), checkCount = run('checkCount');
+  for (const [share, sold, checks] of [[1, 2, 1], [0.5, 1, 0.5], [0.33, 0.67, 0.33]]) {
+    const sale = { ...combo, share };
+    assert.equal(saleCount(sale), sold);
+    assert.equal(checkCount(sold, [sale]), checks);
+    assert.equal(salePart(sale), 11490 / Math.round(1 / share));
+  }
+  assert.equal(saleCount({ name: 'Русский язык + Математика', share: 1 }), 2);
+  assert.equal(saleCount({ ...combo, share: 1, countSale: false }), 0);
+  const row = run('sheetSale')('23.12.2026', { ...combo, share: 0.33 });
+  assert.deepEqual([row.kind, row.sum, row.mops], ['Комбо', 11490, 3]);
+});
+
+test('historical combo adds only the missing program share and keeps manual figures and report text', () => {
+  const migrate = vm.runInContext('migrateSaleCounts', context);
+  const rep = { bought: 2.33, sum: 3830 };
+  const sales = [{ name: 'Математика + Русский язык', share: 0.33, price: 11490 }];
+  const text = 'купили (кол-во программ) - 2,33\nМоя заметка';
+  const updated = migrate(rep, sales, text);
+  assert.equal(updated, 'купили (кол-во программ) - 2,67\nМоя заметка');
+  assert.equal(migrate(rep, sales, updated), updated);
+  assert.equal(rep.bought, 2.67);
+  assert.equal(rep.sum, 3830);
+});
+
+test('catalog imports read only the selected section from combined files and backups', () => {
+  vm.runInContext(section('  const TAR_KEY =', '\n') +
+    section('  const SNIP_KEY =', '  function tarOnInput(') +
+    section('  const CATALOGS =', '  function closeTariffs('), context);
+  const read = context.catalogImport;
+  const tariff = { k: 'Набор', u: 'https://example.org', p: '11490', n: 'Два курса' };
+  const phrase = { k: 'привет', v: 'Добрый день!' };
+  const combined = JSON.stringify({ app: 'bluesales-tariffs', tar: [tariff], snip: [phrase] });
+  assert.equal(read('snip', combined, []).result[0].v, phrase.v);
+  const imported = read('tar', combined, [{ ...tariff, productKind: 'Комбо', countSale: false }]);
+  assert.equal(imported.result.length, 1);
+  assert.equal(imported.result[0].productKind, 'Комбо');
+  assert.equal(imported.result[0].countSale, false);
+  const auto = JSON.stringify({ app: 'bluesales-tariffs', tar: [{ ...tariff, productKind: null, countSale: null }] });
+  assert.equal(read('tar', auto, imported.result).result[0].productKind, null);
+  const snippetFile = JSON.stringify({ app: 'bluesales-snippets', snip: [phrase] });
+  assert.throws(() => read('tar', snippetFile, []), /нет данных/);
+  assert.equal(read('snip', snippetFile, []).result.length, 1);
+  const backup = JSON.stringify({ app: 'bluesales-helper', data: { bsTariffs: JSON.stringify([tariff]), bsSnippets: JSON.stringify([phrase]) } });
+  assert.equal(read('snip', backup, []).result[0].k, phrase.k);
+});
+
+test('Telegram import recognizes a custom tariff title in a separate line or beside the amount', () => {
+  const title = 'Полный комплект';
+  for (const nameAndPrice of [title + '\n11 490 рублей', title + ' – 11 490 рублей']) {
+    const [sale] = context.parseSales(
+      ['https://bluesales.ru/app/messenger/?dialogId=42', nameAndPrice, 'МОП: Миша', 'Иван Петров'].join('\n'),
+      name => name === title
+    );
+    assert.equal(sale.name, title);
+    assert.equal(sale.fio, 'Иван Петров');
+    assert.equal(sale.price, '11490');
+  }
 });
