@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         BlueSales – помощник
 // @namespace    bluesales-sounds
-// @version      1.64.1
+// @version      1.64.2
 // @description  Звуки, избранные смайлики и поиск по ним, переключатель темы, таймер «клиент ждёт», черновики по чатам, поиск по быстрым фразам, предпросмотр чата без прочтения в мессенджере BlueSales.
 // @match        https://bluesales.ru/*
 // @run-at       document-start
@@ -2753,7 +2753,7 @@
       '<span class="bs-range"><input type="date" data-r="from" max="' + today + '"><span>–</span><input type="date" data-r="to" max="' + today + '"></span></div>' +
       '<div class="bs-hist-body"></div>' +
       '<div class="bs-foot"><button data-a="bak" class="bs-ghost" title="Сохранить все данные помощника в файл или загрузить из файла">' + ico(ICO.box) + 'Резервная копия</button>' +
-      '<button data-a="sheetset" class="bs-ghost" title="Своя Google Таблица для зарплаты и таблица отдела' + (sheetUrl() ? ' – подключено: ' + (teamOn() ? 'обе' : 'своя') : '') + '">' + ico(ICO.grid) + 'Таблицы' +
+      '<button data-a="sheetset" class="bs-ghost" title="Настройки своей таблицы продаж и таблицы ОКК">' + ico(ICO.grid) + 'Таблицы' +
         (sheetUrl() ? '<i class="bs-dot" data-st="ok"></i>' : '') + '</button><span></span>' +
       '<button data-a="add" class="bs-main" title="Вставить отчёты из Telegram за прошлый день – они попадут в историю">+ Продажи за дату</button></div>';
     const body = box.querySelector('.bs-hist-body'), fromInp = box.querySelector('[data-r=from]'), toInp = box.querySelector('[data-r=to]');
@@ -2784,17 +2784,13 @@
       list.sort((a, b) => dmyDate(b.d) - dmyDate(a.d) || b.end - a.end);
       // у дня: чего нет в таблице, что там записано по-другому, что есть только там; премия за день – у первой смены даты
       // imp – сколько оплат «только в таблице» можно забрать (в идущую смену не добавляем)
-      const cnt = { miss: 0, bad: 0, only: 0, imp: 0, exp: 0 }, given = new Set(), givenT = new Set();
-      // Дни из таблицы отдела, которых ещё нет в истории.
-      const team = teamOn() && teamTab && teamTab.days ? teamTab.days : null;
-      const fresh = team ? teamMissingDays(team, histGet(), inR) : [];
+      const cnt = { miss: 0, bad: 0, only: 0, imp: 0, exp: 0 }, given = new Set();
       const info = list.map(e => {
-        const first = !given.has(e.d), firstT = !e.now && !e.tab && !givenT.has(e.d);
+        const first = !given.has(e.d);
         given.add(e.d);
-        if (firstT) givenT.add(e.d);
         const on = tab && ms.has(ymOf(e.d)), only = first && onlyBy[e.d] || [];
         const statuses = on ? histSheetSales(e, tm.pair) : [];
-        const o = { only, on, statuses, team: firstT && team ? team[e.d] : null, prem: first && tab && tab.days[e.d] != null ? tab.days[e.d] : null,
+        const o = { only, on, statuses, prem: first && tab && tab.days[e.d] != null ? tab.days[e.d] : null,
           miss: statuses.filter(st => st === 'miss').length, bad: statuses.filter(st => st === 'bad').length, any: statuses.filter(Boolean).length + only.length };
         cnt.miss += o.miss; cnt.bad += o.bad; cnt.only += only.length;
         if (!e.now) { cnt.imp += only.length; cnt.exp += o.miss; }
@@ -2818,18 +2814,16 @@
         statsHtml([['Смен', shifts.length + (shifts.some(e => !shiftMine(e)) ? '<small> · моих ' + shifts.filter(shiftMine).length + '</small>' : '')], ['Лиды · чаты', tot('leads') + '<small> · ' + tot('chats') + '</small>'], ['Продано', bought >= 10 ? rub(bought) : frac(bought)], ['Сумма', rub(sum) + ' ₽'], ['Ср. чек', checks ? rub(sum / checks) + ' ₽' : '–']]
           .concat(pOn ? [['Премия', '<i title="Посчитано помощником по продажам' + (ps.miss ? ', без премии ' + ps.miss + ' – их надо вписать вручную' : '') + (tab ? '\nВ таблице за эти дни: ' + rubK(prem) + ' ₽' : '') + '">' + rubK(ps.v) + ' ₽' + (ps.miss ? '<small class="bs-prem-q"> ?' + ps.miss + '</small>' : '') + '</i>']] :
             tab ? [['Премия', rub(prem) + ' ₽']] : [])) +
-        syncCard(from, to, cnt, fresh) +
+        syncCard(from, to, cnt) +
         (list.length ? '<div class="bs-hist-list' + (tab || pOn ? ' bs-prem' : '') + '">' + list.map((e, li) => {
           const k = e.now ? 'now' : e.tab ? 'tab:' + e.d : e.hi + ':' + e.end, f = info[li];
           const zero = !+e.rep.bought && !+e.rep.sum && !f.only.length && !f.prem;
           const issues = f.miss + f.bad + f.only.length;
           const mark = !f.on || !f.any ? '' : issues ? '<i class="bs-hist-tabm bs-warn" title="С таблицей не сходится: ' + esc([f.miss && 'нет в таблице ' + f.miss, f.bad && 'в таблице записано по-другому ' + f.bad, f.only.length && 'только в таблице ' + f.only.length].filter(Boolean).join(', ')) + ' – раскрой день">табл. ' + issues + '</i>' :
             '<i class="bs-hist-tabm" title="Всё, что за этот день в помощнике, есть в таблице, и наоборот">табл.</i>';
-          const tw = f.team ? f.team.put.length + f.team.over.length : 0;
-          const tmark = tw ? '<i class="bs-hist-tabm bs-warn" title="В таблице отдела не так, как в помощнике – раскрой день">отдел</i>' : '';
           const chip = e.tab ? '<i class="bs-hist-mine bs-warn">нет смены в истории</i>' :
             '<i class="bs-hist-mine' + (e.now && e.mine == null ? '' : shiftMine(e) ? ' on' : '') + '">' + (e.now && e.mine == null ? 'не отмечена' : shiftMine(e) ? 'моя' : 'не моя') + '</i>';
-          return '<div class="bs-hist-row' + (open.has(k) ? ' open' : '') + (zero ? ' bs-hist-zero' : '') + '" data-k="' + k + '"><b>' + e.d.slice(0, 5) + '<span>' + WD[dmyDate(e.d).getDay()] + (e.now ? ' · сейчас' : '') + '</span>' + chip + mark + tmark + '</b>' +
+          return '<div class="bs-hist-row' + (open.has(k) ? ' open' : '') + (zero ? ' bs-hist-zero' : '') + '" data-k="' + k + '"><b>' + e.d.slice(0, 5) + '<span>' + WD[dmyDate(e.d).getDay()] + (e.now ? ' · сейчас' : '') + '</span>' + chip + mark + '</b>' +
             '<em><span>' + (zero || e.tab ? '–' : nSales(+e.rep.bought || 0)) + '</span><span>' + (zero || e.tab ? '–' : rub(+e.rep.sum || 0) + ' ₽') + '</span>' +
             (tab || pOn ? premCell(e, f) : '') +
             '<span>' + (+e.rep.links ? +e.rep.links + ' ' + plural(+e.rep.links, 'ссылка', 'ссылки', 'ссылок') : '') + '</span></em>' +
@@ -2842,7 +2836,7 @@
                 '<button data-a="sheet1" data-si="' + si + '" class="bs-hist-sh" title="Этой продажи нет в Google Таблице – отправить только её">+ в табл.</button>') +
               (e.now ? '' : '<i class="bs-hist-sdel" data-si="' + si + '" title="Удалить продажу из этой смены">×</i>') + '</div>').join('') : f.only.length ? '' : '<div><span>Список продаж не вёлся</span></div>')) +
             onlyHtml(e, f.only) +
-            (e.tab ? '' : histActHtml(e, f, today)) +
+            (e.tab ? '' : histActHtml(e, today)) +
             '</div></div>';
         }).join('') + '</div>' : '<div class="bs-empty">За этот период смен нет.<br>Закрытые смены попадают сюда сами, а прошлые дни можно добавить кнопкой «+ Продажи за дату».</div>');
     };
@@ -2854,15 +2848,11 @@
     const autoCheck = lazy => {
       if (!sheetUrl()) return;
       const [from, to] = histRange(), now = new Date();
-      const key = [from && isoOf(from), to && isoOf(to), sheetUrl(), teamOn() && JSON.stringify(teamCfg())].join('|');
+      const key = [from && isoOf(from), to && isoOf(to), sheetUrl()].join('|');
       if (lazy && sheetBusy && sheetKey === key) return;
       sheetKey = key;
       if (!lazy) { okkLast = 0; okkSync(); }
       const tok = ++sheetTok;
-      // таблица отдела – после своей таблицы (скрипт один, запросы всё равно идут по очереди)
-      teamBusy = teamOn();
-      const team = () => !teamBusy ? null : teamFetch(from, to).catch(err => { teamTab = { err: err.message }; })
-        .then(() => { if (tok !== sheetTok) return; teamBusy = false; histPaint(); });
       const keys = new Set(histGet().map((e, hi) => ({ e, k: hi + ':' + e.end })).filter(({ e }) => {
         const d = dmyDate(e.d);
         return (!from || d >= from) && (!to || d <= to) && e.sales.some(toSheet);
@@ -2880,7 +2870,7 @@
       sheetAutoErr = null;
       tabFetch(from, to, tok).then(ok => { if (tok === sheetTok && !ok) { sheetTab = { old: 1 }; return old(); } })
         .catch(err => { if (tok === sheetTok) { sheetTab = { err: err.message }; sheetAutoErr = { keys, msg: err.message }; } })
-        .then(() => { if (tok !== sheetTok) return; sheetBusy = null; histPaint(); return team(); });
+        .then(() => { if (tok !== sheetTok) return; sheetBusy = null; histPaint(); });
     };
     repaint();
     autoCheck(1);
@@ -2927,22 +2917,6 @@
           tarHint((ok ? '✓ ' : '') + 'Таблица: ' + sheetMsg(Object.assign({ n, rows: [] }, all)), ok);
           autoCheck();
         });
-      }
-      // «Забрать смены» переносит лиды, чаты и ссылки из таблицы отдела в историю.
-      if (a === 'teamimp') {
-        const [from, to] = histRange(), h = histGet(), days = teamTab && teamTab.days || {};
-        const inR = d => { const x = dmyDate(d); return (!from || x >= from) && (!to || x <= to); };
-        const add = teamMissingDays(days, h, inR);
-        if (!add.length) return paintBody();
-        if (!confirm('В таблице отдела у тебя есть цифры за ' + add.length + ' ' + plural(add.length, 'день', 'дня', 'дней') + ', которых нет в истории:\n' + add.map(d => d.slice(0, 5)).join(', ') +
-          '\n\nСоздать эти смены (моими) с лидами, чатами и ссылками из таблицы отдела? Продажи в них – кнопкой «Забрать» из своей таблицы.')) return;
-        add.forEach(d => {
-          const rep = {};
-          ['leads', 'chats', 'links'].forEach(k => { if (typeof days[d][k] === 'number') rep[k] = days[d][k]; });
-          h.push({ d, end: dmyDate(d).getTime() + 86399000, rep, sales: [], mine: true });
-        });
-        if (histSave(h)) tarHint('✓ Из таблицы отдела в историю: ' + add.length + ' ' + plural(add.length, 'смена', 'смены', 'смен'), true);
-        return repaint();
       }
       const row = t.closest('.bs-hist-row');
       if (!row) return;
@@ -3500,9 +3474,9 @@
     receipt: '<path d="M5 3h14v18l-3-2-2 2-2-2-2 2-2-2-3 2zM9 8h6M9 12h6"/>', cal: '<rect x="4" y="5" width="16" height="16" rx="2"/><path d="M8 3v4M16 3v4M4 10h16"/>', pen: '<path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"/>', user: '<circle cx="12" cy="8" r="4"/><path d="M4 21c0-4 4-6 8-6s8 2 8 6"/>' };
   // строка карточки сверки: точка-статус, что за таблица, как дела, кнопки
   const syncRow = (lbl, st, txt, btns) => '<div class="bs-sync-r"><i class="bs-dot" data-st="' + st + '"></i><b>' + lbl + '</b><span>' + txt + '</span>' + (btns || '') + '</div>';
-  // карточка над списком смен: своя таблица и таблица отдела – по строке, справа премия за месяц (N1) и «обновить».
+  // карточка над списком смен: своя таблица, справа премия за месяц (N1) и «обновить».
   // Пока идёт сверка, показываем прошлый результат, крутится только значок – без мигания текста
-  const syncCard = withHist(function (from, to, cnt, fresh) {
+  const syncCard = withHist(function (from, to, cnt) {
     if (!sheetUrl()) return '';
     let mine, prem = '';
     if (!sheetTab) mine = syncRow('Своя таблица', 'wait', 'сверяю…');
@@ -3519,9 +3493,9 @@
         (cnt.imp ? '<button data-a="tabimp" title="Все оплаты за период, которых нет в помощнике, – в историю, каждую в смену своего дня">Забрать ' + cnt.imp + '</button>' : '') +
         (cnt.exp ? '<button data-a="tabexp" title="Отправить продажи закрытых смен за период, которых нет в таблице">Отправить ' + cnt.exp + '</button>' : ''));
     }
-    return '<div class="bs-sync' + (sheetBusy || teamBusy ? ' busy' : '') + '"><div class="bs-sync-l">' + mine + (teamOn() ? teamRow(fresh) : '') + '</div>' +
+    return '<div class="bs-sync' + (sheetBusy ? ' busy' : '') + '"><div class="bs-sync-l">' + mine + '</div>' +
       (prem ? '<div class="bs-sync-p">' + prem + '</div>' : '') +
-      '<button data-a="tabsync" class="bs-sync-btn" title="Заново прочитать таблицы и сверить с историей">' + ico(ICO.sync, 15) + '</button></div>';
+      '<button data-a="tabsync" class="bs-sync-btn" title="Снова сверить свою таблицу и обновить KPI">' + ico(ICO.sync, 15) + '</button></div>';
   });
   // строка таблицы → продажа в историю (уже записана в таблице – сразу ✓). ФИО и тариф потом можно поправить
   const tabSale = (r, n) => ({ id: Date.now().toString(36) + r.row + 'r' + (n || 0), dlg: r.dlg, name: r.name, price: r.sum, disc: '', mops: [], share: shareFor(r.mops || 1), cnt: true,
@@ -3597,14 +3571,14 @@
       (done < xs.length ? '<button data-a="sheet" title="Отправить все продажи без отметки">Отправить' + (xs.length - done > 1 ? ' ' + (xs.length - done) : '') + '</button>' : '')];
   }
   // низ раскрытой смены одной строкой: моя / не моя, чипы таблиц, действия; «Перенести» раскрывает поле даты
-  function histActHtml(e, f, today) {
+  function histActHtml(e, today) {
     const unset = e.now && e.mine == null;
     const tip = [e.mine == null && (e.now ? 'Не отмечена: «Закрыть смену» отметит твоей, а если день закроется сам – не твоей' : 'Угадано по работе за день'),
       !unset && !shiftMine(e) && 'Лиды, чаты и ссылки чужой смены не идут в итог'].filter(Boolean).join('. ');
-    const [sChip, sBtns] = sheetLine(e), teamChip = f.team ? teamDayHtml(f.team) : '';
+    const [sChip, sBtns] = sheetLine(e);
     return '<p class="bs-hist-act"><span class="bs-seg"' + (tip ? ' title="' + esc(tip) + '"' : '') + '>' +
       [[1, 'моя'], [0, 'не моя']].map(([v, t]) => '<em data-a="mine" data-v="' + v + '"' + (!unset && +shiftMine(e) === v ? ' class="on"' : '') + '>' + t + '</em>').join('') + '</span>' +
-      '<span class="bs-hist-st">' + sChip + teamChip + '</span>' +
+      '<span class="bs-hist-st">' + sChip + '</span>' +
       '<button data-a="hrep" title="Отчёт за день' + (e.now ? ' – смена ещё идёт' : '') + '">Отчёт</button>' + sBtns +
       (e.now ? '' : '<button data-a="moveask" title="Поменять дату смены">Перенести</button>') + '</p>' +
       (e.now ? '' : '<p class="bs-hist-mv"><span>Новая дата смены</span><input type="date" value="' + isoOf(dmyDate(e.d)) + '" max="' + today + '"><button data-a="move" class="bs-main">Перенести</button><button data-a="moveask">Отмена</button></p>');
@@ -3621,14 +3595,6 @@
       '<label><span>Ссылка на скрипт</span><input data-k="url" placeholder="https://script.google.com/macros/s/…/exec" spellcheck="false"></label>' +
       '<div class="bs-sale-note"></div>' +
       '<div class="bs-rep-btns">' + (sheetUrl() ? '<button data-a="off" class="bs-sale-del">Отключить</button>' : '') + '<span class="bs-sp"></span><button data-a="check" class="bs-main">Сохранить</button></div></section>' +
-      '<section class="bs-team-set"><h4>Таблица отдела <small>необязательно</small></h4><p class="bs-sheet-sub">Из таблицы можно забрать лиды, чаты и ссылки для старых смен.</p>' +
-      '<details><summary>Подробнее</summary><div class="bs-tar-help">По твоему блоку помощник отмечает «моя / не моя» (цифры – моя, «выходной» – нет). Таблица используется для чтения истории. ' +
-      'Работает через тот же скрипт – если он старый, обнови код и сделай новую версию развёртывания.</div></details>' +
-      '<label><span>Ссылка на таблицу</span><input data-k="turl" placeholder="https://docs.google.com/spreadsheets/d/…" spellcheck="false"></label>' +
-      '<div class="bs-sheet-2"><label><span>Имя, как в столбце A</span><input data-k="tname" placeholder="Имя"></label>' +
-      '<label title="Пусто – с месяца первой смены в истории"><span>Брать с</span><input data-k="tfrom" type="date"></label></div>' +
-      '<div class="bs-sale-note bs-team-note"></div>' +
-      '<div class="bs-rep-btns">' + (teamCfg().url ? '<button data-a="teamoff" class="bs-sale-del">Отключить</button>' : '') + '<span class="bs-sp"></span><button data-a="team" class="bs-main">Сохранить</button></div></section>' +
       '<section class="bs-team-set"><h4>Таблица ОКК <small>необязательно</small></h4><p class="bs-sheet-sub">Оттуда – KPI за месяц: премия умножается на 0,9 / 1 / 1,1. Хватит доступа на просмотр.</p>' +
       '<details><summary>Подробнее</summary><div class="bs-tar-help">Помощник ищет лист с твоим именем: месяцы – в шапке, KPI – в строке «KPI за день». Если такого листа нет – берёт KPI за текущий месяц со сводного листа (имя в столбце A). ' +
       'Ничего туда не пишет. Работает через тот же скрипт – если он старый, обнови код и сделай новую версию развёртывания.</div></details>' +
@@ -3638,10 +3604,7 @@
       '<div class="bs-rep-btns">' + (okkCfg().url ? '<button data-a="okkoff" class="bs-sale-del">Отключить</button>' : '') + '<span class="bs-sp"></span><button data-a="okk" class="bs-main">Сохранить</button></div></section></div>';
     document.body.appendChild(wrap);
     const inp = wrap.querySelector('[data-k=url]'), note = wrap.querySelector('.bs-sale-note');
-    const tUrl = wrap.querySelector('[data-k=turl]'), tName = wrap.querySelector('[data-k=tname]'), tNote = wrap.querySelector('.bs-team-note');
     inp.value = sheetUrl();
-    const tFrom = wrap.querySelector('[data-k=tfrom]');
-    tUrl.value = teamCfg().url || ''; tName.value = teamCfg().name || ''; tFrom.value = teamCfg().from || '';
     const oUrl = wrap.querySelector('[data-k=ourl]'), oName = wrap.querySelector('[data-k=oname]'), oNote = wrap.querySelector('.bs-okk-note');
     oUrl.value = okkCfg().url || ''; oName.value = okkCfg().name || '';
     wrap.addEventListener('click', async ev => {
@@ -3664,12 +3627,6 @@
         localStorage.removeItem(SHEET_KEY);
         return openSales('hist');
       }
-      if (a === 'teamoff') {
-        if (!confirm('Отключить таблицу отдела? Ссылка и имя удалятся из помощника, сама таблица останется.')) return;
-        localStorage.removeItem(TEAM_KEY);
-        teamTab = null;
-        return openSales('hist');
-      }
       if (a === 'okkoff') {
         if (!confirm('Отключить таблицу ОКК? Ссылка и имя удалятся из помощника, KPI в премии больше не учитывается.')) return;
         localStorage.removeItem(OKK_KEY);
@@ -3688,25 +3645,6 @@
           const ms = Object.keys(j.months).sort();
           oNote.textContent = '✓ Подключено. Лист «' + j.sheet + '», KPI: ' + (ms.length ? ms.map(k => MONTHS[k % 100 - 1] + ' ' + kq(j.months[k]) + '%').join(', ') : 'пока нет');
         } catch (err) { oNote.textContent = 'Не вышло: ' + err.message; }
-        t.disabled = false;
-        return;
-      }
-      if (a === 'team') {
-        const surl = SHEET_RX.test(inp.value.trim()) ? inp.value.trim() : sheetUrl(), url = tUrl.value.trim(), name = tName.value.trim();
-        if (!surl) return void (tNote.textContent = 'Сначала подключи свою таблицу выше – отдел работает через тот же скрипт');
-        if (!/\/spreadsheets\/d\/[\w-]{20,}/.test(url)) return void (tNote.textContent = 'Нужна ссылка вида https://docs.google.com/spreadsheets/d/…');
-        if (!name) return void (tNote.textContent = 'Впиши имя, как оно стоит в столбце A таблицы отдела');
-        t.disabled = true; tNote.textContent = 'Проверяю…';
-        try {
-          const now = new Date(), j = await sheetPost({ team: { url, name, from: ddmm(now), to: ddmm(now) } }, surl);
-          if (!j.days) throw new Error('обнови код скрипта (кнопка «Скопировать код» выше) и сделай новую версию развёртывания');
-          jset(TEAM_KEY, Object.assign({ url, name }, /^\d{4}-\d\d-\d\d$/.test(tFrom.value) ? { from: tFrom.value } : {}));
-          teamTab = null;
-          const miss = TEAM_K.filter(([k]) => !(j.rows || []).includes(k)).map(x => x[1]);
-          tNote.textContent = '✓ Подключено. Лист «' + j.sheet + '», нашёл строки: ' + TEAM_K.filter(([k]) => (j.rows || []).includes(k)).map(x => x[1]).join(', ') +
-            (miss.length ? ' (нет: ' + miss.join(', ') + ')' : '') + (j.days[ddmm(now)] ? '' : '. Столбца за сегодня пока нет') +
-            (teamStart() ? '. Беру с ' + ddmm(teamStart()) : '');
-        } catch (err) { tNote.textContent = 'Не вышло: ' + err.message; }
         t.disabled = false;
         return;
       }
@@ -3742,65 +3680,6 @@
     okkBusy = true; okkLast = Date.now();
     const was = localStorage.getItem(KPI_KEY);
     okkRead(okkCfg()).catch(() => {}).then(() => { okkBusy = false; if (localStorage.getItem(KPI_KEY) !== was) okkPaint(); });
-  }
-  // ---------- Таблица отдела: чтение своего блока и восстановление истории ----------
-  const TEAM_KEY = 'bsTeam', TEAM_K = [['leads', 'лиды'], ['chats', 'чаты'], ['links', 'ссылки'], ['bought', 'продано'], ['sum', 'сумма']];
-  const teamCfg = () => jget(TEAM_KEY, {});
-  // с какого дня брать таблицу отдела: из настроек, иначе – с 1-го числа месяца первой смены в истории (раньше – не нужно)
-  function teamStart() {
-    const f = teamCfg().from;
-    if (f) return new Date(f + 'T00:00');
-    const ds = histGet().map(e => dmyDate(e.d)).filter(d => !isNaN(d));
-    if (!ds.length) return null;
-    const m = new Date(Math.min(...ds));
-    return new Date(m.getFullYear(), m.getMonth(), 1);
-  }
-  const teamOn = () => !!(sheetUrl() && teamCfg().url && teamCfg().name);
-  // teamTab – последнее чтение: { days: {дата: {leads, …}}, sheet, got – скольким сменам дописали } | { err }
-  let teamTab = null, teamBusy = false;
-  const teamOff = v => typeof v === 'string' && /выход/.test(v);
-  async function teamRead(from, to) {
-    const c = teamCfg(), j = await sheetPost({ team: { url: c.url, name: c.name, from: from ? ddmm(from) : '', to: ddmm(to) } });
-    if (!j.days) throw new Error('обнови код скрипта в таблице («Таблицы» → «Скопировать код», потом новая версия развёртывания)');
-    return j;
-  }
-  // за период (весь – с teamStart): читаем свой блок и дополняем им историю
-  async function teamFetch(from, to) {
-    const st = teamStart();
-    const j = await teamRead(st && (!from || from < st) ? st : from, to || new Date());
-    teamTab = { days: j.days, sheet: j.sheet, got: teamApply(j.days) };
-  }
-  // смены, которые уже есть: «моя / не моя» (если не отмечена) – по блоку: цифры – моя, «выходной» – не моя;
-  // лиды, чаты и ссылки – если в смене их нет. Возвращает, скольким сменам что-то дописали
-  function teamApply(days) {
-    const h = histGet();
-    let n = 0;
-    Object.keys(days).forEach(d => {
-      const t = days[d], es = h.filter(e => e.d === d), num = typeof t.leads === 'number', off = teamOff(t.leads);
-      if (!es.length || !num && !off) return;
-      let ch = false;
-      es.forEach(e => { e.rep = e.rep || {}; if (e.mine == null) { e.mine = num; ch = true; } });
-      const e = num && es.filter(shiftMine).pop();
-      if (e) ['leads', 'chats', 'links'].forEach(k => { if (typeof t[k] === 'number' && (e.rep[k] == null || e.rep[k] === '')) { e.rep[k] = t[k]; ch = true; } });
-      if (ch) n++;
-    });
-    if (n) histSave(h);
-    return n;
-  }
-  function teamMissingDays(days, history, inRange) {
-    const today = ddmm(new Date()), saved = new Set(history.map(e => e.d));
-    return Object.keys(days).filter(d => inRange(d) && typeof days[d].leads === 'number' && d !== today && !saved.has(d))
-      .sort((a, b) => dmyDate(a) - dmyDate(b));
-  }
-  function teamRow(fresh) {
-    if (!teamTab) return syncRow('Отдел', 'wait', 'читаю…');
-    if (teamTab.err) return syncRow('Отдел', 'err', 'не прочиталась: ' + esc(teamTab.err));
-    return syncRow('Отдел', 'ok', teamTab.got ? 'Дополнено смен: ' + teamTab.got : 'История прочитана',
-      fresh.length ? '<button data-a="teamimp" title="Дни, где у тебя в таблице отдела цифры, а в помощнике смены нет, – в историю (лиды, чаты, ссылки)">Забрать смены ' + fresh.length + '</button>' : '');
-  }
-  function teamDayHtml(t) {
-    const nums = 'В таблице отдела: ' + TEAM_K.filter(([k]) => k in t).map(([k, l]) => l + ' ' + (t[k] == null ? '–' : typeof t[k] === 'string' ? t[k] : k === 'sum' ? rub(t[k]) + ' ₽' : k === 'bought' ? frac(t[k]) : t[k])).join(', ');
-    return '<i class="bs-chip" data-st="ok" title="' + esc(nums) + '">отдел</i>';
   }
   // ---------- Резервная копия: все данные помощника (ключи bs* в localStorage) в файл и обратно ----------
   const bakKeys = () => Object.keys(localStorage).filter(k => /^bs[A-Z]/.test(k));

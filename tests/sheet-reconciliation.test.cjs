@@ -17,8 +17,8 @@ function setup(current, history = []) {
   const ctx = vm.createContext({
     ddmm: () => date, ymOf: () => 202611, toSheet: x => x.cnt !== false, saleTotal: x => x.price,
     shBad: x => x.shT.email !== (x.email || ''),
-    sheetUrl: () => 'connected', withHist: f => f, teamOn: () => false,
-    sheetBusy: false, teamBusy: false, ico: () => '', ICO: { sync: '' },
+    sheetUrl: () => 'connected', withHist: f => f,
+    sheetBusy: false, ico: () => '', ICO: { sync: '' },
     salesGet: () => clone(state.current), histGet: () => clone(state.history),
     salesSet: sales => { state.current = sales; state.writes++; },
     histSave: h => { state.history = h; }
@@ -65,8 +65,9 @@ test('History flags a deleted current sale even after Today cleared the marker',
   assert.match(ctx.histCurrentSheetLabel(statuses[1]), /✓ табл\./);
   assert.equal(ctx.histCurrentSheetLabel(statuses[2]), '');
 
-  const html = ctx.renderSync(null, null, { miss: statuses.filter(st => st === 'miss').length, exp: 0 }, []);
-  assert.match(html, /не отправлено 1/);
+  const html = ctx.renderSync(null, null, { miss: statuses.filter(st => st === 'miss').length, exp: 0 });
+  assert.match(html, /Своя таблица.*не отправлено 1/);
+  assert.doesNotMatch(html, /Отдел/);
   assert.doesNotMatch(html, /всё сходится|data-a="tabexp"/);
 });
 
