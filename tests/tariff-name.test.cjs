@@ -243,3 +243,44 @@ test('tariff periods distinguish monthly blocks, full courses, and manual overri
   assert.equal(tariffPeriod(catalogImport('tar', file({ k, n }), configured).result[0]), 'half');
   assert.equal(tariffPeriod(catalogImport('tar', file({ k, n, period: null }), configured).result[0]), 'month');
 });
+
+test('tariff bonus import preserves legacy settings, explicit zero and automatic reset', () => {
+  const tariff = { k: 'мат', p: '6990' };
+  const read = (item, list = []) => context.catalogImport('tar', JSON.stringify({
+    app: 'bluesales-tariffs', tar: [item]
+  }), list).result[0];
+  const saved = read({ ...tariff, bonus: '1 200,50' });
+  assert.equal(saved.bonus, 1200.5);
+  assert.equal(read(tariff, [saved]).bonus, 1200.5);
+  assert.equal(read({ ...tariff, bonus: 0 }, [saved]).bonus, 0);
+  assert.equal(read({ ...tariff, bonus: null }, [saved]).bonus, null);
+  assert.throws(() => read({ ...tariff, bonus: -1 }));
+  assert.throws(() => read({ ...tariff, bonus: '1,234' }));
+});
+
+test('fixed bonus survives archiving and discounts, splits by manager and yields to manual entry', () => {
+  context.jget = (_, fallback) => fallback;
+  const { premOn, premSum, premSave, premCalc, histSale } = vm.runInContext(
+    section('  const PREM_KEY =', '  // всем продажам без премии') +
+    section('  const premPart =', '  const premWhy =') +
+    '({premOn, premSum, premSave, premCalc, histSale})', context);
+  const sale = { price: 5000, disc: '10%', share: 0.33, tarPrem: 600 };
+  premSave(sale, null, 202612);
+  const archived = histSale(sale);
+  assert.equal(archived.tarPrem, 600);
+  assert.equal(premOn([archived]), true);
+  assert.equal(premSum([archived]).v, 200);
+  const edited = { ...sale, premIn: '450,50' };
+  premSave(edited, sale, 202612);
+  assert.equal(edited.prem, 450.5);
+  const reset = { ...edited, premIn: '' };
+  premSave(reset, edited, 202612);
+  assert.equal(reset.prem, 600);
+  const zero = { ...reset, tarPrem: 0 };
+  premSave(zero, reset, 202612);
+  assert.equal(zero.prem, 0);
+  assert.equal(premOn([zero]), true);
+  const rates = { t: [0.1, 0.2, 0, 0], p: Array(6).fill(['', 0, 0]) };
+  assert.equal(premCalc(zero, rates), 0);
+  assert.equal(premCalc({ price: 5000 }, rates), 500);
+});

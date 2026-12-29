@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         BlueSales – помощник
 // @namespace    bluesales-sounds
-// @version      1.67.2
+// @version      1.68.0
 // @description  Звуки, избранные смайлики и поиск по ним, переключатель темы, таймер «клиент ждёт», черновики по чатам, поиск по быстрым фразам, предпросмотр чата без прочтения в мессенджере BlueSales.
 // @match        https://bluesales.ru/*
 // @run-at       document-start
@@ -1664,12 +1664,18 @@
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   }
   const catalogString = v => v == null ? '' : String(v).trim();
-  const tariffValid = x => !!x.k && (!x.u || /^https?:\/\/\S+$/i.test(x.u)) && (!x.p || /^\d+(?:\.\d{1,2})?$/.test(x.p)) && !Number.isNaN(x.countUnits);
+  function parseTariffBonus(value) {
+    const text = catalogString(value).replace(/\s/g, '').replace(',', '.');
+    if (!text) return null;
+    return /^\d+(?:\.\d{1,2})?$/.test(text) && Number.isFinite(+text * 100) ? +text : NaN;
+  }
+  const tariffValid = x => !!x.k && (!x.u || /^https?:\/\/\S+$/i.test(x.u)) && (!x.p || /^\d+(?:\.\d{1,2})?$/.test(x.p)) &&
+    !Number.isNaN(x.countUnits) && !Number.isNaN(x.bonus);
   function catalogItem(kind, x) {
     const k = catalogString(x?.k);
     if (kind === 'snip') return { k, v: catalogString(x?.v) };
     return { k, u: catalogString(x?.u), p: catalogString(x?.p).replace(/\s/g, '').replace(',', '.'), n: catalogString(x?.n),
-      productKind: PRODUCT_KINDS.includes(x?.productKind) ? x.productKind : null,
+      productKind: PRODUCT_KINDS.includes(x?.productKind) ? x.productKind : null, bonus: parseTariffBonus(x?.bonus),
       countSale: typeof x?.countSale === 'boolean' ? x.countSale : null, countUnits: parseCountUnits(x?.countUnits),
       group: x?.group === null || typeof x?.group === 'string' ? x.group : undefined,
       period: x?.period === null || TAR_PERIODS.some(p => p.id === x?.period) ? x.period : undefined };
@@ -1692,6 +1698,7 @@
         if (!Object.hasOwn(source, 'productKind')) x.productKind = result[i].productKind ?? null;
         if (!Object.hasOwn(source, 'countSale')) x.countSale = result[i].countSale ?? null;
         if (!Object.hasOwn(source, 'countUnits')) x.countUnits = parseCountUnits(result[i].countUnits);
+        if (!Object.hasOwn(source, 'bonus')) x.bonus = parseTariffBonus(result[i].bonus);
         if (!Object.hasOwn(source, 'group')) x.group = result[i].group;
         if (!Object.hasOwn(source, 'period')) x.period = result[i].period;
       }
@@ -1734,7 +1741,7 @@
       '<svg viewBox="0 0 12 16" width="12" height="16" aria-hidden="true"><path d="M4 3h.01M8 3h.01M4 8h.01M8 8h.01M4 13h.01M8 13h.01" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/></svg></button>';
     const groupOptions = () => groups.concat(NO_TAR_GROUP).map(g => '<option value="' + g.id + '">' + esc(g.name) + '</option>').join('');
     const periodOptions = TAR_PERIODS.map(p => '<option value="' + p.id + '">' + p.name + '</option>').join('');
-    const cellLabels = { n: 'Название в отчёте', k: 'Сокращение', p: 'Цена, ₽', countUnits: 'В счётчик', u: 'Ссылка на оплату' };
+    const cellLabels = { n: 'Название в отчёте', k: 'Сокращение', p: 'Цена, ₽', bonus: 'Премия, ₽', countUnits: 'В счётчик', u: 'Ссылка на оплату' };
     const showTable = (resetScroll = true) => {
       const scroll = body.querySelector('.bs-tbody');
       const words = norm(query).trim().split(/\s+/).filter(Boolean);
@@ -1751,7 +1758,7 @@
       });
       const visible = [...groupsById.values()].filter(g => g.periods.size ||
         !composer && !words.length && g.id === groupFilter && periodFilter === '*');
-      const columns = composer ? 5 : 8;
+      const columns = composer ? 5 : 9;
       const cell = (key, value, cls = '') => '<td class="' + cls + '">' + (composer ? esc(value) :
         '<button class="bs-tar-cell" type="button" data-a="cell" data-field="' + key + '" title="Изменить: ' + cellLabels[key] + '">' + esc(value) + '</button>') + '</td>';
       const row = ({ x, i, name }, periodCell, first) => '<tr class="bs-catalog-tariff' + (first ? ' bs-tar-period-start' : '') + '" data-i="' + i + '">' + periodCell +
@@ -1759,6 +1766,7 @@
           '<td class="bs-tar-handle">' + grip + '</td>' + cell('n', name)) +
         cell('k', x.k, 'bs-tar-tag') +
         cell('p', x.p ? Number(x.p).toLocaleString('ru-RU', { maximumFractionDigits: 2 }) + ' ₽' : '—', 'bs-tar-num') +
+        (composer ? '' : cell('bonus', x.bonus == null ? 'Авто' : x.bonus.toLocaleString('ru-RU') + ' ₽', 'bs-tar-num')) +
         (composer ? '' : cell('countUnits', countUnitsText(tariffUnits(x)), 'bs-tar-num')) +
         cell('u', composer ? x.u.replace(/^https?:\/\//i, '') : x.u || '—', 'bs-tar-url') +
         (composer ? '' : '<td><div class="bs-tar-row-actions">' +
@@ -1767,7 +1775,7 @@
       scroll.innerHTML = visible.length ? '<table class="bs-tar-table"><thead><tr><th scope="col" class="bs-tar-period-head">Период</th>' +
         (composer ? '' : '<th class="bs-tar-handle" aria-label="Порядок"></th>') +
         '<th scope="col">Название в отчёте</th><th scope="col" class="bs-tar-tag">Сокращение</th><th scope="col" class="bs-tar-num bs-tar-price">Цена, ₽</th>' +
-        (composer ? '' : '<th scope="col" class="bs-tar-num bs-tar-units">В счётчик</th>') +
+        (composer ? '' : '<th scope="col" class="bs-tar-num bs-tar-price">Премия, ₽</th><th scope="col" class="bs-tar-num bs-tar-units">В счётчик</th>') +
         '<th scope="col" class="bs-tar-url">Ссылка на оплату</th>' + (composer ? '' : '<th class="bs-tar-actions-head" aria-label="Действия"></th>') + '</tr></thead>' +
         visible.map(g => '<tbody class="bs-tar-subject" data-subject="' + g.id + '" style="--tar-color:' + g.color + '">' +
           '<tr class="bs-tar-group-row" data-group="' + g.id + '"><th colspan="' + columns + '">' +
@@ -1865,7 +1873,9 @@
           '<small class="bs-tar-period-help">В автоопределении используются сокращение и название. Здесь можно выбрать подгруппу вручную.</small>' +
           '<label>Ссылка на оплату<input name="u" type="url" placeholder="https://…"></label>' +
           '<div class="bs-catalog-fields"><label>Цена, ₽<input name="p" inputmode="decimal"></label>' +
-          '<label>Тип продукта<select name="productKind">' + productOptions + '</select></label>' +
+          '<label>Премия, ₽<input name="bonus" inputmode="decimal" placeholder="Автоматически"></label></div>' +
+          '<small class="bs-tar-period-help">За всю продажу до деления между менеджерами. Пустое поле — расчёт по таблице, 0 — без премии.</small>' +
+          '<div class="bs-catalog-fields"><label>Тип продукта<select name="productKind">' + productOptions + '</select></label>' +
           '<label>Учёт в счётчике<select name="countSale"><option value="">Автоматически</option><option value="true">Учитывать</option><option value="false">Пропускать</option></select></label>' +
           '<label>В счётчик<input name="countUnits" inputmode="decimal" placeholder="По умолчанию" title="Количество за всю оплату до деления между менеджерами"></label></div>' +
           '<small class="bs-catalog-preview" aria-live="polite"></small>' :
@@ -1899,6 +1909,7 @@
           form.elements.period.options[0].textContent = 'Авто · ' + TAR_PERIODS.find(p => p.id === period).name;
           form.elements.group.options[0].textContent = 'Авто · ' + (groups.find(g => g.id === groupId)?.name || NO_TAR_GROUP.name);
           const invalid = Number.isNaN(t.countUnits);
+          form.elements.bonus.setCustomValidity(Number.isNaN(t.bonus) ? 'Укажи сумму от 0 с точностью до копеек.' : '');
           form.elements.countUnits.setCustomValidity(invalid ? 'Введи число от 0, например 0,5 или 3.' : '');
           form.elements.countSale.disabled = t.countUnits != null && !invalid;
           form.querySelector('.bs-catalog-preview').textContent = invalid ? 'Введи число от 0, например 0,5 или 3.' :
@@ -1944,8 +1955,8 @@
       input.className = 'bs-tar-inline';
       input.setAttribute('aria-label', cellLabels[key]);
       input.value = key === 'countUnits' && item[key] != null ? countUnitsText(item[key]) : item[key] ?? '';
-      if (key === 'p' || key === 'countUnits') input.inputMode = 'decimal';
-      if (key === 'countUnits' || key === 'n') input.placeholder = 'Авто';
+      if (['p', 'countUnits', 'bonus'].includes(key)) input.inputMode = 'decimal';
+      if (['countUnits', 'n', 'bonus'].includes(key)) input.placeholder = 'Авто';
       button.replaceWith(input);
       input.focus();
       input.select();
@@ -2137,7 +2148,7 @@
       '.bs-tar-search{flex:1 1 185px;min-width:0;max-width:330px;margin-right:auto}.bs-tar-group-filter,.bs-tar-period-filter{max-width:185px}' +
       '#bsTar .bs-catalog-secondary{padding:6px 10px;border:1px solid var(--bs-border,#D9E0E7);border-radius:7px;background:var(--bs-panel,#fff);color:var(--bs-accent,#2878e6)}' +
       '.bs-tar-table-wrap .bs-tbody:has(table){border:1px solid var(--bs-border,#D9E0E7);border-radius:9px}' +
-      '.bs-tar-table{width:100%;min-width:860px;table-layout:fixed;border-spacing:0;font:inherit}.bs-tar-picker .bs-tar-table{min-width:720px}' +
+      '.bs-tar-table{width:100%;min-width:980px;table-layout:fixed;border-spacing:0;font:inherit}.bs-tar-picker .bs-tar-table{min-width:720px}' +
       '.bs-tar-table thead th{position:sticky;top:0;z-index:2;background:var(--bs-hover,#f3f5f8);color:var(--bs-muted,#636e7b);font-size:12px;font-weight:600;text-align:left;white-space:nowrap}' +
       '.bs-tar-table th,.bs-tar-table td{padding:5px 9px;border-bottom:1px solid var(--bs-border,#D9E0E7);border-right:1px solid var(--bs-border,#D9E0E7)}' +
       '.bs-tar-table tr>:last-child{border-right:0}.bs-tar-table .bs-tar-handle{width:27px;padding-inline:3px;border-right:0}' +
@@ -2206,7 +2217,7 @@
   const curMine = () => { const m = jget(MINE_KEY, {}); return m.d === ddmm(new Date()) ? !!m.v : null; };
   const repHas = r => ['bought', 'sum', 'links', 'leads'].some(k => +r[k]);
   // в архив – только то, что нужно для статистики, без лишних полей
-  const histSale = x => ({ id: x.id, dlg: x.dlg, name: x.name, price: x.price, disc: x.disc, mops: x.mops, share: x.share, cnt: x.cnt, countSale: x.countSale, countUnits: x.countUnits, productKind: x.productKind, tarKey: x.tarKey, fio: x.fio, who: x.who, email: x.email, pay: x.pay, prem: x.prem, premM: x.premM, sh: x.sh, shT: x.shT, shAlso: x.shAlso });
+  const histSale = x => ({ id: x.id, dlg: x.dlg, name: x.name, price: x.price, disc: x.disc, mops: x.mops, share: x.share, cnt: x.cnt, countSale: x.countSale, countUnits: x.countUnits, productKind: x.productKind, tarKey: x.tarKey, tarPrem: x.tarPrem, fio: x.fio, who: x.who, email: x.email, pay: x.pay, prem: x.prem, premM: x.premM, sh: x.sh, shT: x.shT, shAlso: x.shAlso });
   const histRep = r => { const o = {}; ['leads', 'blocks', 'chats', 'links', 'bought', 'sum', 'rem'].forEach(k => { if (r[k] != null && r[k] !== '') o[k] = +r[k] || 0; }); return o; };
   // true – если запись получилась (если место в браузере кончилось – выкидываем самые старые смены)
   function histPush(e) {
@@ -2429,6 +2440,7 @@
       const v = ev.target.value, t = v === '' ? null : tars[+v];
       delete x.tar;
       x.tarKey = t?.k;
+      x.tarPrem = t?.bonus ?? undefined;
       if (t) {
         x.name = tarName(t); x.price = t.p;
         inp('name').value = x.name; inp('price').value = x.price;
@@ -2755,7 +2767,7 @@
     const mb = Math.round(month.reduce((a, e) => a + (+e.rep.bought || 0), 0) * 100) / 100, ms = month.reduce((a, e) => a + (+e.rep.sum || 0), 0);
     const goal = goalGet(), p = goal ? Math.min(1, mb / goal) : 0, C = 2 * Math.PI * 34, left = Math.max(0, Math.round((goal - mb) * 100) / 100);
     const pm = sheetUrl() && sheetTab && sheetTab.months && sheetTab.months.find(m => m.y === now.getFullYear() && m.m === now.getMonth() + 1 && m.prem != null);
-    const on = premOn(), pd = premSum(salesGet()), pmo = premSum([].concat(...month.map(e => e.sales || []))), sm = monthStat(ymNow());
+    const sm = monthStat(ymNow()), on = !!sm.ps, pd = premSum(salesGet());
     return '<div class="bs-hero"><button data-a="goal" class="bs-goal" title="' + (goal ? 'Продано за ' + mon + ': ' + frac(mb) + ' из ' + goal + '. Нажми, чтобы поменять цель' : 'Задать цель на месяц – сколько продаж') + '">' +
         '<svg viewBox="0 0 80 80" width="80" height="80"><circle cx="40" cy="40" r="34"/>' + (p ? '<circle cx="40" cy="40" r="34" class="bs-goal-on" stroke-dasharray="' + (C * p).toFixed(1) + ' ' + C.toFixed(1) + '" transform="rotate(-90 40 40)"/>' : '') + '</svg>' +
         '<b>' + (goal ? Math.floor(p * 100) + '%' : '–') + '</b><small>' + (goal ? 'цели' : 'цель?') + '</small></button>' +
@@ -2764,7 +2776,7 @@
         '<span>продано <i>' + frac(r.bought) + '</i> · ссылок <i>' + (+r.links || 0) + '</i></span>' +
         '<span class="bs-hero-g">' + (!goal ? 'цель на ' + mon + ' не задана' : left ? 'до цели <i>' + frac(left) + '</i> ' + nSales(left).replace(/^\S+ /, '') : 'цель на ' + mon + ' выполнена') + '</span>' + recLine() + '</div>' +
       '<div class="bs-hero-r"><div><span>за ' + mon + '</span><b>' + rub(ms) + ' ₽</b></div>' +
-        premMonHtml(on ? pmo : null, pm ? pm.prem : null, 'премия за ' + mon, ymNow()) +
+        premMonHtml(sm.ps, pm ? pm.prem : null, 'премия за ' + mon, ymNow()) +
         '<div class="bs-pm bs-sal"><span>зарплата</span><b data-a="stat">' + rub(sm.sal) + ' ₽</b>' + salTip(sm) + '</div></div></div>';
   });
   // зарплата = премия за месяц (с коэффициентами) + смены; ставка – сумма за норму смен (10 000 ₽ за 15), смены – дни с отметкой «Моя смена»
@@ -2778,7 +2790,7 @@
     const tot = k => es.reduce((a, e) => a + (+(e.rep || {})[k] || 0), 0);
     const days = new Set(es.filter(shiftMine).map(e => e.d)).size, rate = payRate();
     const tm = sheetUrl() && sheetTab && sheetTab.months && sheetTab.months.find(m => m.y * 100 + m.m === ym && m.prem != null);
-    const ps = premOn() ? premSum(sales) : null, c = premK(ym);
+    const ps = premOn(sales) ? premSum(sales) : null, c = premK(ym);
     const prem = ps ? Math.round(ps.v * c.k) : tm ? Math.round(tm.prem) : null, shifts = Math.round(rate.sum / rate.n * days);
     return { ym, es, sales, days, rate, c, ps, prem, fromTab: !ps && !!tm, shifts, sal: (prem || 0) + shifts,
       sold: r2(tot('bought')), checks: checkCount(tot('bought'), sales), sum: tot('sum'), links: tot('links'), leads: tot('leads') };
@@ -2899,7 +2911,7 @@
       '<p class="bs-st-kz"><span' + (k != null && k < 70 ? ' class="on down"' : '') + '>&lt;70 ×0,9</span><span' + (k != null && k >= 70 && k < 97 ? ' class="on"' : '') + '>70–96 ×1</span><span' + (k != null && k >= 97 ? ' class="on up"' : '') + '>97+ ×1,1</span></p>' +
       (k == null ? '<p class="bs-st-hint">' + (okkOn() ? 'В таблице ОКК нет KPI за ' + ymName(ym) : 'Подключи таблицу ОКК в «Таблицах»') + '</p>' : ''));
     // график по дням
-    const dim = new Date(y, m, 0).getDate(), td = new Date(), pOn = premOn();
+    const dim = new Date(y, m, 0).getDate(), td = new Date(), pOn = !!s.ps;
     const days = Array.from({ length: dim }, (_, i) => {
       const d = String(i + 1).padStart(2, '0') + '.' + String(m).padStart(2, '0') + '.' + y, es = s.es.filter(e => e.d === d);
       const tot = k => es.reduce((a, e) => a + (+(e.rep || {})[k] || 0), 0);
@@ -3179,7 +3191,8 @@
       // лиды, чаты, ссылки – только за мои смены (в чужую смену CRM могла что-то насчитать); продажи и сумма – за все
       const WORK = ['leads', 'blocks', 'chats', 'links'];
       const tot = k => shifts.reduce((a, e) => a + (WORK.includes(k) && !shiftMine(e) ? 0 : +e.rep[k] || 0), 0);
-      const bought = r2(tot('bought')), sum = tot('sum'), checks = checkCount(bought, shifts.flatMap(e => e.sales || []));
+      const sales = shifts.flatMap(e => e.sales || []);
+      const bought = r2(tot('bought')), sum = tot('sum'), checks = checkCount(bought, sales);
       const open = new Set([...body.querySelectorAll('.bs-hist-row.open')].map(r => r.dataset.k)), sheetOn = !!sheetUrl();
       if (histKeep) { open.add(histKeep); histKeep = null; }
       // сверка со строками таблицы: что есть только там – к своему дню (дня нет в истории – отдельной строкой)
@@ -3206,7 +3219,7 @@
       });
       const prem = tab ? Object.keys(tab.days).filter(inR).reduce((a, d) => a + tab.days[d], 0) : null;
       // премия, посчитанная помощником: за период и по дням (за день сверяем с таблицей – там она у первой продажи дня)
-      const pOn = premOn(), ps = premSum([].concat(...shifts.map(e => e.sales || []))), pDay = {};
+      const pOn = premOn(sales), ps = premSum(sales), pDay = {};
       shifts.forEach(e => { const p = premSum(e.sales), d = pDay[e.d] = pDay[e.d] || { v: 0, miss: 0 }; d.v = Math.round((d.v + p.v) * 100) / 100; d.miss += p.miss; });
       const premCell = (e, f) => {
         if (!pOn) return '<span class="bs-hist-prem" title="Премия за день – из таблицы (столбец N в строке с датой)">' + (f.prem ? '+' + rub(f.prem) + ' ₽' : '') + '</span>';
@@ -3562,13 +3575,14 @@
     l.hidden = !mine;
     l.querySelectorAll('em').forEach(e => e.classList.toggle('bs-on', e.dataset.v === salePay(x)));
   }
-  // ---------- Премия: как столбец N своей таблицы – по ставкам и ценам из справочника листа месяца (T1:T4, P3:R8) ----------
+  // ---------- Премия: ручной ввод, фиксированная сумма тарифа (tarPrem) или ставки листа месяца (T1:T4, P3:R8) ----------
   // Посчитанная премия запоминается в продаже (prem – вся, до деления) и сама не пересчитывается, даже если в таблице
-  // поменяются цены или ставки: заново – только если в продаже поменяли сумму или оплату. premM – вписана руками.
+  // поменяются цены или ставки: заново – только если в продаже поменяли сумму, оплату или премию тарифа. premM – вписана руками.
   // prem === null – сумма нестандартная (доплата, скидка), премию надо вписать руками; undefined – ещё не считали (нет ставок)
   const PREM_KEY = 'bsPremCfg';   // { ГГГГММ: { t: [T1, T2, T3, T4], p: [[продукт, за месяц, за курс] × 6] } }
   const premCfgs = () => jget(PREM_KEY, {});
-  const premOn = () => Object.keys(premCfgs()).length > 0;
+  const premOn = (sales = []) => Object.keys(premCfgs()).length > 0 ||
+    sales.some(x => x.cnt !== false && x.tarPrem != null);
   // ставки месяца продажи; листа за этот месяц не видели – ближайшего прошлого, иначе самого раннего
   const premCfgFor = ym => {
     const c = premCfgs(), ks = Object.keys(c).map(Number).sort((a, b) => a - b);
@@ -3578,6 +3592,7 @@
   // формула N: Месяц, Высшая, доплата за месяц – сумма × T1; Год – цена за месяц (H) × T2; Летняя школа – H × T1;
   // доплата за год – T3; бронь – T4; вычет ЛШ – цена тарифа за месяц × T2. H – цена за месяц по сумме оплаты (столбец H), не нашлась – нестандарт
   function premCalc(x, c) {
+    if (x.tarPrem != null) return x.tarPrem;
     if (!c || !c.t || !c.p || c.p.length < 6) return undefined;
     const g = saleTotal(x), t = c.t.map((v, i) => i < 2 && v > 1 ? v / 100 : +v || 0), p = c.p, ege = p.slice(2);
     // «за месяц» от 15 000 ₽ (как в угадывании оплаты) – это не месяц (например, годовая доплата): считать вручную
@@ -3592,11 +3607,11 @@
     return v > 0 ? Math.round(v * 100) / 100 : null;
   }
   const premKey = x => saleTotal(x) + '|' + salePay(x);
-  // какая премия будет у продажи после сохранения: вписанная руками, прежняя (сумма и оплата не менялись) или посчитанная заново
+  // какая премия будет у продажи после сохранения: вписанная руками, прежняя (сумма, оплата и премия тарифа не менялись) или посчитанная заново
   function premNext(x, was, ym) {
     const s = String(x.premIn != null ? x.premIn : x.premM ? x.prem : '').replace(/\s/g, '').replace(',', '.');
     if (s !== '' && isFinite(+s)) return { v: Math.round(+s * 100) / 100, man: 1 };
-    if (was && !was.premM && was.prem !== undefined && premKey(was) === premKey(x)) return { v: was.prem };
+    if (was && !was.premM && was.prem !== undefined && was.tarPrem === x.tarPrem && premKey(was) === premKey(x)) return { v: was.prem };
     return { v: premCalc(x, premCfgFor(ym)) };
   }
   function premSave(x, was, ym) {
@@ -3627,8 +3642,9 @@
   const premTag = x => {
     if (x.cnt === false || !premOn() && x.prem === undefined) return '';
     const p = premPart(x);
+    const format = x.tarPrem != null ? n => n.toLocaleString('ru-RU') : rubK;
     return p == null ? '<b class="bs-prem-q" title="Премия не рассчитана: ' + premWhy(x) + '">премия?</b>' :
-      '<b class="bs-prem-v" title="Премия' + (x.premM ? ' (вписана вручную)' : '') + ': ' + rubK(x.prem) + ' ₽' + premHow(x) + '">+' + rubK(p) + ' ₽</b>';
+      '<b class="bs-prem-v" title="Премия' + (x.premM ? ' (вписана вручную)' : x.tarPrem != null ? ' (по тарифу)' : '') + ': ' + format(x.prem) + ' ₽' + premHow(x) + '">+' + format(p) + ' ₽</b>';
   };
   // поле «Премия» в форме продажи: пусто – считается сама (подсказка в placeholder), вписал – вручную
   function premPaint(box, x, was, ym, mine) {
@@ -3637,10 +3653,10 @@
     if (!mine) return;
     if (document.activeElement !== i && x.premIn == null) i.value = x.premM ? String(x.prem).replace('.', ',') : '';
     const n = premNext(x, was, ym), auto = n.man ? premNext(Object.assign({}, x, { premIn: '', premM: 0 }), was, ym) : n;
-    i.placeholder = auto.v ? 'сама: ' + rubK(auto.v) : auto.v === null ? 'не считается – впиши' : 'нет ставок из таблицы';
+    i.placeholder = auto.v != null ? (x.tarPrem != null ? 'По тарифу · ' : 'сама: ') + auto.v.toLocaleString('ru-RU') : auto.v === null ? 'не считается – впиши' : 'нет ставок из таблицы';
     sm.className = n.v == null ? 'bs-prem-q' : '';
     sm.textContent = n.v == null ? '(' + (n.v === null ? 'сумма не по тарифу – впиши вручную' : 'посчитается, когда будут ставки из таблицы') + ')' :
-      '(твоя: ' + rubK(Math.round(n.v * shareX(x.share) * 100) / 100) + ' ₽' + (n.man ? ', вписана вручную' : '') + ')';
+      '(твоя: ' + r2(n.v * shareX(x.share)).toLocaleString('ru-RU') + ' ₽' + (n.man ? ', вписана вручную' : x.tarPrem != null ? ', по тарифу' : '') + ')';
   }
   // в таблицу идут только продажи с моей долей
   const toSheet = x => x.cnt !== false && saleShare(x) > 0;
@@ -3892,8 +3908,11 @@
       const lo = from ? from.getFullYear() * 100 + from.getMonth() + 1 : 0, hi = to ? to.getFullYear() * 100 + to.getMonth() + 1 : 1e9;
       const months = sheetTab.months.filter(m => m.y * 100 + m.m >= lo && m.y * 100 + m.m <= hi && (from || m.sheet));
       const nos = months.filter(m => !m.sheet).map(m => MONTHS[m.m - 1]);
-      prem = months.filter(m => m.sheet && m.prem != null).map(m => premMonHtml(premOn() ? premSum([].concat(...histAll().filter(e => ymOf(e.d) === m.y * 100 + m.m).map(e => e.sales || []))) : null,
-        m.prem, 'премия за ' + MONTHS[m.m - 1], m.y * 100 + m.m)).join('');
+      prem = months.filter(m => m.sheet && m.prem != null).map(m => {
+        const ym = m.y * 100 + m.m;
+        const sales = histAll().filter(e => ymOf(e.d) === ym).flatMap(e => e.sales || []);
+        return premMonHtml(premOn(sales) ? premSum(sales) : null, m.prem, 'премия за ' + MONTHS[m.m - 1], ym);
+      }).join('');
       const bad = [cnt.miss && 'не отправлено ' + cnt.miss, cnt.bad && 'расходится ' + cnt.bad, cnt.only && 'только в таблице ' + cnt.only].filter(Boolean);
       mine = syncRow('Своя таблица', bad.length || nos.length ? 'warn' : 'ok', (bad.length ? bad.join(' · ') : 'всё сходится') + (nos.length ? ' · нет листа за ' + nos.join(', ') : ''),
         (cnt.imp ? '<button data-a="tabimp" title="Все оплаты за период, которых нет в помощнике, – в историю, каждую в смену своего дня">Забрать ' + cnt.imp + '</button>' : '') +
@@ -4307,6 +4326,7 @@
         if (x.bad) return x;
         const tariff = tariffs.get(norm(x.name));
         x.productKind = twin ? twin.productKind : tariff ? tariffKind(tariff) : undefined;
+        x.tarPrem = twin ? twin.tarPrem : tariff?.bonus ?? undefined;
         x.countUnits = (twin ? twin.countUnits : tariff?.countUnits) ?? undefined;
         x.countSale = twin ? twin.countSale : x.countUnits == null ? tariff?.countSale ?? undefined : undefined;
         x.share = twin ? twin.share : shareFor(x.mops.length);
@@ -4347,7 +4367,12 @@
           h.filter(e => e.d === td).forEach(e => e.sales.forEach(sl => { const f = fills.find(x => impSame(sl, x)); if (f) impFill(sl, f, false, true); }));
           if (!histSave(h)) return;
         }
-        const xs = found.filter(x => !x.bad && !x.dup).map(f => ({ dlg: f.dlg, name: f.name, price: f.price, disc: f.disc, mops: f.mops, share: shareFor(f.mops.length), fio: f.fio, who: f.fio, email: f.email, cnt: f.mine, countSale: f.countSale, countUnits: f.countUnits, productKind: f.productKind }));
+        const xs = found.filter(x => !x.bad && !x.dup).map(f => ({
+          dlg: f.dlg, name: f.name, price: f.price, disc: f.disc, mops: f.mops, share: shareFor(f.mops.length),
+          fio: f.fio, who: f.fio, email: f.email, cnt: f.mine, countSale: f.countSale, countUnits: f.countUnits,
+          productKind: f.productKind, tarPrem: f.tarPrem,
+        }));
+        xs.forEach(x => premSave(x, null, ymOf(td)));
         if (xs.length && !histAddDay(td, xs)) return;
         openSales('hist');
         return tarHint(done(xs.length) + ' (история за ' + td + ')', true);
@@ -4357,7 +4382,8 @@
       let n = 0;
       found.filter(x => !x.bad && !x.dup).forEach(f => {
         const x = { id: Date.now().toString(36) + (n++), dlg: f.dlg, t: Date.now(), tar: 'own', name: f.name, price: f.price, disc: f.disc,
-          mops: f.mops, share: shareFor(f.mops.length), email: f.email, fio: f.fio, nick: f.nick, src: f.src, quote: f.quote, who: f.fio, imp: 1, cnt: f.mine, countSale: f.countSale, countUnits: f.countUnits, productKind: f.productKind };
+          mops: f.mops, share: shareFor(f.mops.length), email: f.email, fio: f.fio, nick: f.nick, src: f.src, quote: f.quote, who: f.fio, imp: 1, cnt: f.mine, countSale: f.countSale, countUnits: f.countUnits, productKind: f.productKind, tarPrem: f.tarPrem };
+        premSave(x, null, ymNow());
         // чужая продажа хранится в списке (cnt:false), но в «Продано» и сумму не идёт
         if (saleCount(x)) soldAdd(saleCount(x));
         sumAdd(salePart(x));
