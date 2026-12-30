@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         BlueSales – помощник
 // @namespace    bluesales-sounds
-// @version      1.69.0
+// @version      1.70.0
 // @description  Звуки, избранные смайлики и поиск по ним, переключатель темы, таймер «клиент ждёт», черновики по чатам, поиск по быстрым фразам, предпросмотр чата без прочтения в мессенджере BlueSales.
 // @match        https://bluesales.ru/*
 // @run-at       document-start
@@ -2271,37 +2271,80 @@
     if (tags.has('бронь') && !MONTHS.includes(namedMonth)) return name + ' | ' + MONTHS[new Date().getMonth()];
     return name;
   }
-  // Быстрый перенос следующего контакта через штатный редактор и сохранение карточки.
-  function contactShortcut() {
-    const card = document.getElementById('customer-data');
-    if (!card || card.querySelector('#bsTomorrow')) return;
-    const label = [...card.querySelectorAll('.title')].find(el => /^След\.\s*конт\.?$/i.test(el.textContent.trim()));
-    const field = label?.nextElementSibling;
-    if (!field?.matches('.value')) return;
-    const button = document.createElement('button');
-    button.id = 'bsTomorrow';
-    button.type = 'button';
-    button.textContent = 'Завтра';
-    button.title = 'Поставить следующий контакт на завтра и сохранить';
-    button.addEventListener('click', () => saveTomorrow(card, field, button));
-    field.after(button);
+  // BlueSales заменяет карточку при сохранении. Внутри сетки оставляем только место для кнопок.
+  let contactBar, contactSlot, contactPanel, contactDialog, contactBusy = false;
+  function placeContactBar() {
+    const rect = contactSlot?.getBoundingClientRect();
+    const sameDialog = contactDialog === curDialog();
+    const available = !!rect?.width && !!rect.height && sameDialog;
+    if (available) {
+      contactBar.style.left = rect.left + 'px';
+      contactBar.style.top = rect.top + 'px';
+      contactBar.style.width = rect.width + 'px';
+    }
+    contactBar.hidden = !available && !(contactBusy && sameDialog);
+    contactBar.disabled = !available || contactBusy;
   }
 
-  async function saveTomorrow(card, field, button) {
-    const dialog = curDialog();
-    const current = () => field.isConnected && card.contains(field) && field.nextElementSibling === button && curDialog() === dialog;
+  let contactObserver, contactResize;
+  function contactShortcut() {
+    const card = document.getElementById('customer-data');
+    const panel = card?.closest('.slide-panel-right') || card;
+    if (panel && panel !== contactPanel) {
+      contactPanel = panel;
+      contactObserver ??= new MutationObserver(contactShortcut);
+      contactObserver.disconnect();
+      contactObserver.observe(panel, { childList: true, subtree: true });
+    }
+    if (contactSlot?.parentNode === card && contactSlot.isConnected && contactDialog === curDialog()) return placeContactBar();
+    const label = [...(card?.querySelectorAll('.title') || [])].find(el => /^След\.\s*конт\.?$/i.test(el.textContent.trim()));
+    const field = label?.nextElementSibling;
+    if (!field?.matches('.value')) {
+      if (contactBar) placeContactBar();
+      return;
+    }
+    if (!contactBar) {
+      contactResize = new ResizeObserver(placeContactBar);
+      contactBar = document.createElement('fieldset');
+      contactBar.id = 'bsContactDays';
+      contactBar.setAttribute('aria-label', 'Дата следующего контакта');
+      ['Сегодня', 'Завтра', 'Послезавтра'].forEach((name, offset) => {
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.textContent = name;
+        button.title = 'Поставить следующий контакт на ' + name.toLowerCase() + ' и сохранить';
+        button.addEventListener('click', () => saveContactDay(offset));
+        contactBar.appendChild(button);
+      });
+      document.body.appendChild(contactBar);
+      addEventListener('scroll', placeContactBar, true);
+      addEventListener('resize', placeContactBar);
+    }
+    contactDialog = curDialog();
+    contactSlot?.remove();
+    contactSlot = document.createElement('div');
+    contactSlot.className = 'bs-contact-slot';
+    field.after(contactSlot);
+    contactResize.disconnect();
+    contactResize.observe(card);
+    placeContactBar();
+  }
+
+  async function saveContactDay(offset) {
+    const slot = contactSlot, field = slot.previousElementSibling, dialog = curDialog();
+    const current = () => slot.isConnected && slot.previousElementSibling === field && curDialog() === dialog;
     const save = () => [...document.querySelectorAll('#customerPlaceSave a, #customerPlaceSave button, #customerPlaceSave .button-link')]
       .find(el => el.textContent.trim() === 'Сохранить' && el.getClientRects().length &&
         !el.closest('.button-link-disabled, [disabled], [aria-disabled="true"]'));
     const editor = () => [...field.querySelectorAll('input:not([type=hidden])')].find(el => el.getClientRects().length);
     const date = new Date();
-    date.setDate(date.getDate() + 1);
+    date.setDate(date.getDate() + offset);
     const next = ddmm(date);
-    if (!current() || button.disabled) return;
+    if (!current() || contactBusy || contactDialog !== dialog) return;
     if (save()) return tarHint('Сначала сохрани изменения в карточке клиента');
-    if (field.textContent.trim() === next || editor()?.value === next) return tarHint('Следующий контакт уже на завтра', true);
+    if (field.textContent.trim() === next || editor()?.value === next) return tarHint('Следующий контакт уже на ' + next, true);
 
-    button.disabled = true;
+    contactBusy = contactBar.disabled = true;
     document.body.classList.add('bs-contact-edit');
     try {
       if (!editor()) {
@@ -2320,6 +2363,12 @@
         const action = save();
         if (action && (editor()?.value || field.textContent.trim()) === next) {
           action.click();
+          // Сохраняем ряд на месте, пока BlueSales обновляет поля карточки.
+          for (let n = 0; n < 40 && curDialog() === dialog; n++) {
+            await new Promise(resolve => setTimeout(resolve, 50));
+            if (contactSlot !== slot && contactSlot.isConnected) break;
+            if (n >= 5 && current() && !save()) break;
+          }
           return;
         }
         await new Promise(resolve => setTimeout(resolve, 50));
@@ -2327,7 +2376,8 @@
       if (current()) tarHint('Проверь дату и нажми «Сохранить» в карточке');
     } finally {
       document.body.classList.remove('bs-contact-edit');
-      button.disabled = false;
+      contactBusy = false;
+      placeContactBar();
     }
   }
 
@@ -5009,9 +5059,14 @@
       '#bsAc{max-height:260px}#bsAc>div{display:flex;align-items:baseline;gap:8px}' +
       '#bsAc b{flex:none;font-weight:700}#bsAc s{flex:none;text-decoration:none;font-size:10.5px;font-weight:600;padding:0 6px;border-radius:6px;background:var(--bs-accent-soft,#e8f0fe);color:var(--bs-accent,#3b82f6)}' +
       '#bsAc span{min-width:0;overflow:hidden;text-overflow:ellipsis;font-weight:400;color:var(--bs-muted,#888)}' +
-      '#customer-data #bsTomorrow{grid-column:2;justify-self:start;display:block;width:fit-content;padding:3px 9px;border:0;border-radius:6px;cursor:pointer;' +
-      'font-family:inherit;font-size:12px;font-weight:600;line-height:1.4;color:var(--bs-accent,#2878e6);background:var(--bs-accent-soft,#e8f0fe)}' +
-      '#bsTomorrow:hover{filter:brightness(.94)}#bsTomorrow:disabled{opacity:.6;cursor:wait}' +
+      '#customer-data .bs-contact-slot{grid-column:1/-1;height:28px;min-width:0;clear:both}' +
+      '#bsContactDays{position:fixed;z-index:2000;display:grid;grid-template-columns:28% 38% 34%;height:28px;min-width:0;margin:0;padding:0;border:0;container-type:inline-size}' +
+      '#bsContactDays[hidden],body:not(.slide-panel-right-open) #bsContactDays{display:none}' +
+      '#bsContactDays button{margin:0 2px;padding:0;min-width:0;border:0;border-radius:7px;cursor:pointer;white-space:nowrap;' +
+      'font-family:inherit;font-size:min(12px,5.1cqw);font-weight:600;line-height:1.3;color:var(--bs-accent,#2878e6);background:var(--bs-accent-soft,#e8f0fe)}' +
+      '#bsContactDays button:first-child{margin-left:0}#bsContactDays button:last-child{margin-right:0}' +
+      '#bsContactDays button:nth-child(2){background:var(--bs-accent,#2878e6);color:#fff}' +
+      '#bsContactDays button:hover{filter:brightness(.94)}#bsContactDays button:disabled{cursor:wait;opacity:1}' +
       'body.bs-contact-edit #calendar{display:none!important}' +
       '#remindersContentInner .bs-rem-cur{background:none!important;box-shadow:none!important}' +
       '#remindersContentInner .bs-rem-cur>*{background:var(--bs-accent-soft,#e8f0fe)!important}' +
