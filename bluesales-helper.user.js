@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         BlueSales – помощник
 // @namespace    bluesales-sounds
-// @version      1.68.0
+// @version      1.69.0
 // @description  Звуки, избранные смайлики и поиск по ним, переключатель темы, таймер «клиент ждёт», черновики по чатам, поиск по быстрым фразам, предпросмотр чата без прочтения в мессенджере BlueSales.
 // @match        https://bluesales.ru/*
 // @run-at       document-start
@@ -1420,12 +1420,12 @@
       '.bs-ring-l>div{border-color:#22a55a}.bs-ring-l .bs-ring-p{background:#22a55a}' +
       '.bs-ring-m{left:-3px;background:var(--bs-panel,#fff);color:var(--bs-muted,#888);border:1px solid var(--bs-border,#D9E0E7)}.bs-ring-m:hover{color:#e04848;border-color:#e04848}';
     document.head.appendChild(st);
-    paintLinks(); placeLinks(); placeTariffLink();
+    paintLinks(); placeLinks(); placeTariffLink(); contactShortcut();
     document.getElementById('bsEmoToggle')?.addEventListener('click', () => setTimeout(placeLinks));
     document.getElementById('bsEmoLabel')?.addEventListener('click', () => setTimeout(placeLinks));
     addEventListener('resize', placeLinks);
     // панель смайликов сворачивается и появляется – просто переставляем раз в секунду, это дёшево
-    setInterval(() => { placeLinks(); placeTariffLink(); paintLinks(); paintSold(); homeInit(); remMark(); }, 1000);
+    setInterval(() => { placeLinks(); placeTariffLink(); paintLinks(); paintSold(); homeInit(); remMark(); contactShortcut(); }, 1000);
   }
   document.addEventListener('DOMContentLoaded', linksInit);
 
@@ -2271,6 +2271,66 @@
     if (tags.has('бронь') && !MONTHS.includes(namedMonth)) return name + ' | ' + MONTHS[new Date().getMonth()];
     return name;
   }
+  // Быстрый перенос следующего контакта через штатный редактор и сохранение карточки.
+  function contactShortcut() {
+    const card = document.getElementById('customer-data');
+    if (!card || card.querySelector('#bsTomorrow')) return;
+    const label = [...card.querySelectorAll('.title')].find(el => /^След\.\s*конт\.?$/i.test(el.textContent.trim()));
+    const field = label?.nextElementSibling;
+    if (!field?.matches('.value')) return;
+    const button = document.createElement('button');
+    button.id = 'bsTomorrow';
+    button.type = 'button';
+    button.textContent = 'Завтра';
+    button.title = 'Поставить следующий контакт на завтра и сохранить';
+    button.addEventListener('click', () => saveTomorrow(card, field, button));
+    field.after(button);
+  }
+
+  async function saveTomorrow(card, field, button) {
+    const dialog = curDialog();
+    const current = () => field.isConnected && card.contains(field) && field.nextElementSibling === button && curDialog() === dialog;
+    const save = () => [...document.querySelectorAll('#customerPlaceSave a, #customerPlaceSave button, #customerPlaceSave .button-link')]
+      .find(el => el.textContent.trim() === 'Сохранить' && el.getClientRects().length &&
+        !el.closest('.button-link-disabled, [disabled], [aria-disabled="true"]'));
+    const editor = () => [...field.querySelectorAll('input:not([type=hidden])')].find(el => el.getClientRects().length);
+    const date = new Date();
+    date.setDate(date.getDate() + 1);
+    const next = ddmm(date);
+    if (!current() || button.disabled) return;
+    if (save()) return tarHint('Сначала сохрани изменения в карточке клиента');
+    if (field.textContent.trim() === next || editor()?.value === next) return tarHint('Следующий контакт уже на завтра', true);
+
+    button.disabled = true;
+    document.body.classList.add('bs-contact-edit');
+    try {
+      if (!editor()) {
+        (field.querySelector('.hybrid-control-view') || field).click();
+        if (!editor()) await new Promise(resolve => setTimeout(resolve, 50));
+      }
+      const input = editor();
+      if (!current()) return;
+      if (!input) return tarHint('Не удалось открыть поле «След. конт.»');
+      input.value = next;
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+      input.dispatchEvent(new Event('change', { bubbles: true }));
+      input.blur();
+      // BlueSales может заменить ссылку сохранения после выхода из поля.
+      for (let i = 0; i < 20 && current(); i++) {
+        const action = save();
+        if (action && (editor()?.value || field.textContent.trim()) === next) {
+          action.click();
+          return;
+        }
+        await new Promise(resolve => setTimeout(resolve, 50));
+      }
+      if (current()) tarHint('Проверь дату и нажми «Сохранить» в карточке');
+    } finally {
+      document.body.classList.remove('bs-contact-edit');
+      button.disabled = false;
+    }
+  }
+
   // теги клиента из карточки справа (запасной вариант – теги активного чата в списке)
   function clientTags() {
     let items = [...document.querySelectorAll('#customer-data .tag-selectize-item')];
@@ -4949,6 +5009,10 @@
       '#bsAc{max-height:260px}#bsAc>div{display:flex;align-items:baseline;gap:8px}' +
       '#bsAc b{flex:none;font-weight:700}#bsAc s{flex:none;text-decoration:none;font-size:10.5px;font-weight:600;padding:0 6px;border-radius:6px;background:var(--bs-accent-soft,#e8f0fe);color:var(--bs-accent,#3b82f6)}' +
       '#bsAc span{min-width:0;overflow:hidden;text-overflow:ellipsis;font-weight:400;color:var(--bs-muted,#888)}' +
+      '#customer-data #bsTomorrow{grid-column:2;justify-self:start;display:block;width:fit-content;padding:3px 9px;border:0;border-radius:6px;cursor:pointer;' +
+      'font-family:inherit;font-size:12px;font-weight:600;line-height:1.4;color:var(--bs-accent,#2878e6);background:var(--bs-accent-soft,#e8f0fe)}' +
+      '#bsTomorrow:hover{filter:brightness(.94)}#bsTomorrow:disabled{opacity:.6;cursor:wait}' +
+      'body.bs-contact-edit #calendar{display:none!important}' +
       '#remindersContentInner .bs-rem-cur{background:none!important;box-shadow:none!important}' +
       '#remindersContentInner .bs-rem-cur>*{background:var(--bs-accent-soft,#e8f0fe)!important}' +
       '#remindersContentInner .bs-rem-cur>:first-child{border-radius:6px 0 0 6px!important;color:var(--bs-accent,#3b82f6)!important;font-weight:600!important}' +
