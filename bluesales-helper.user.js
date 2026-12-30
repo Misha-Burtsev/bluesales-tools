@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         BlueSales – помощник
 // @namespace    bluesales-sounds
-// @version      1.70.0
+// @version      1.70.1
 // @description  Звуки, избранные смайлики и поиск по ним, переключатель темы, таймер «клиент ждёт», черновики по чатам, поиск по быстрым фразам, предпросмотр чата без прочтения в мессенджере BlueSales.
 // @match        https://bluesales.ru/*
 // @run-at       document-start
@@ -2280,10 +2280,28 @@
     if (available) {
       contactBar.style.left = rect.left + 'px';
       contactBar.style.top = rect.top + 'px';
-      contactBar.style.width = rect.width + 'px';
+      const width = rect.width + 'px';
+      if (contactBar.style.width !== width || contactBar.hidden) {
+        contactBar.style.width = width;
+        contactBar.hidden = false;
+        fitContactLabels();
+      }
     }
     contactBar.hidden = !available && !(contactBusy && sameDialog);
     contactBar.disabled = !available || contactBusy;
+  }
+
+  // У разных шрифтов одинаковый кегль даёт разную ширину надписи.
+  function fitContactLabels() {
+    if (!contactBar?.offsetWidth) return;
+    contactBar.style.setProperty('--bs-day-size', '12px');
+    const range = document.createRange();
+    let scale = 1;
+    for (const button of contactBar.children) {
+      range.selectNodeContents(button);
+      scale = Math.min(scale, (button.getBoundingClientRect().width - 10) / range.getBoundingClientRect().width);
+    }
+    contactBar.style.setProperty('--bs-day-size', Math.floor(120 * scale) / 10 + 'px');
   }
 
   let contactObserver, contactResize;
@@ -2319,6 +2337,7 @@
       document.body.appendChild(contactBar);
       addEventListener('scroll', placeContactBar, true);
       addEventListener('resize', placeContactBar);
+      document.fonts.addEventListener('loadingdone', fitContactLabels);
     }
     contactDialog = curDialog();
     contactSlot?.remove();
@@ -5060,10 +5079,10 @@
       '#bsAc b{flex:none;font-weight:700}#bsAc s{flex:none;text-decoration:none;font-size:10.5px;font-weight:600;padding:0 6px;border-radius:6px;background:var(--bs-accent-soft,#e8f0fe);color:var(--bs-accent,#3b82f6)}' +
       '#bsAc span{min-width:0;overflow:hidden;text-overflow:ellipsis;font-weight:400;color:var(--bs-muted,#888)}' +
       '#customer-data .bs-contact-slot{grid-column:1/-1;height:28px;min-width:0;clear:both}' +
-      '#bsContactDays{position:fixed;z-index:2000;display:grid;grid-template-columns:28% 38% 34%;height:28px;min-width:0;margin:0;padding:0;border:0;container-type:inline-size}' +
+      '#bsContactDays{position:fixed;z-index:2000;display:grid;grid-template-columns:27% 37.5% 35.5%;height:28px;min-width:0;margin:0;padding:0;border:0}' +
       '#bsContactDays[hidden],body:not(.slide-panel-right-open) #bsContactDays{display:none}' +
-      '#bsContactDays button{margin:0 2px;padding:0;min-width:0;border:0;border-radius:7px;cursor:pointer;white-space:nowrap;' +
-      'font-family:inherit;font-size:min(12px,5.1cqw);font-weight:600;line-height:1.3;color:var(--bs-accent,#2878e6);background:var(--bs-accent-soft,#e8f0fe)}' +
+      '#bsContactDays button{margin:0 2px;padding:0;min-width:0;border:0;border-radius:7px;cursor:pointer;white-space:nowrap;overflow:hidden;' +
+      'font-family:inherit;font-size:var(--bs-day-size,12px)!important;font-weight:600;line-height:1.3;color:var(--bs-accent,#2878e6);background:var(--bs-accent-soft,#e8f0fe)}' +
       '#bsContactDays button:first-child{margin-left:0}#bsContactDays button:last-child{margin-right:0}' +
       '#bsContactDays button:nth-child(2){background:var(--bs-accent,#2878e6);color:#fff}' +
       '#bsContactDays button:hover{filter:brightness(.94)}#bsContactDays button:disabled{cursor:wait;opacity:1}' +
